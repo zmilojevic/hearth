@@ -3,6 +3,12 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
+
     <application
         android:icon="@mipmap/ic_launcher"
         android:label="Hearth"
@@ -23,5 +29,11 @@
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
         </activity>
+
+        <provider
+            android:name=".CameraFileProvider"
+            android:authorities="com.zmilojevic.hearth.camera"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

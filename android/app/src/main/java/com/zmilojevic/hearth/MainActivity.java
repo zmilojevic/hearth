@@ -12,6 +12,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Message;
+import android.provider.MediaStore;
+import java.io.File;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -36,6 +38,7 @@ public class MainActivity extends Activity {
     private static final String DEFAULT_URL = "http://192.168.1.7:47615/";
     private static final String ACTION_SETTINGS = "com.zmilojevic.hearth.SETTINGS";
     private static final int REQ_FILE = 1;
+    private static final int REQ_CAMERA = 2;
     private static final int BG = Color.parseColor("#1b1a17");
     private static final int FG = Color.parseColor("#d8d4cc");
     private static final int MUTED = Color.parseColor("#8d887e");
@@ -48,6 +51,7 @@ public class MainActivity extends Activity {
     private TextView message;
     private EditText address;
     private ValueCallback<Uri[]> fileCallback;
+    private Uri pendingPhoto;
     private SharedPreferences prefs;
     private OnBackInvokedCallback backCallback;
 
@@ -211,6 +215,7 @@ public class MainActivity extends Activity {
                                              FileChooserParams params) {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
                 fileCallback = callback;
+                if (params.isCaptureEnabled() && startCamera()) return true;
                 try {
                     startActivityForResult(params.createIntent(), REQ_FILE);
                 } catch (ActivityNotFoundException e) {
@@ -223,8 +228,36 @@ public class MainActivity extends Activity {
         });
     }
 
+    private boolean startCamera() {
+        try {
+            File dir = CameraFileProvider.dir(this);
+            File[] old = dir.listFiles();
+            if (old != null) for (File f : old) f.delete();
+            File photo = new File(dir, "photo-" + System.currentTimeMillis() + ".jpg");
+            pendingPhoto = CameraFileProvider.uriFor(photo);
+            Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            i.putExtra(MediaStore.EXTRA_OUTPUT, pendingPhoto);
+            i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            i.setClipData(android.content.ClipData.newRawUri("photo", pendingPhoto));
+            startActivityForResult(i, REQ_CAMERA);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            pendingPhoto = null;
+            return false;
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_CAMERA) {
+            Uri photo = pendingPhoto;
+            pendingPhoto = null;
+            if (fileCallback == null) return;
+            boolean ok = resultCode == RESULT_OK && photo != null;
+            fileCallback.onReceiveValue(ok ? new Uri[]{photo} : null);
+            fileCallback = null;
+            return;
+        }
         if (requestCode != REQ_FILE) {
             super.onActivityResult(requestCode, resultCode, data);
             return;

@@ -1503,6 +1503,12 @@ pre.diff {
   gap: 6px;
   padding: 4px 8px 8px 10px;
 }
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
 /* ---- custom dropdown ---------------------------------------------------- */
 .dd {
   position: relative;

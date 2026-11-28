@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUp, Square, Eraser, X, Clock, ImagePlus, CornerDownLeft, Flame, Snowflake, File, Folder, Smartphone, Repeat } from 'lucide-react'
+import { ArrowUp, Square, Eraser, X, Clock, ImagePlus, CornerDownLeft, Flame, Snowflake, File, Folder, Smartphone, Repeat, Camera } from 'lucide-react'
 import Dropdown from './Dropdown'
 import ImageThumb from './ImageThumb'
 import ScheduleButton, { scheduleLabel } from './ScheduleButton'
@@ -182,6 +182,7 @@ export default function Composer({ chatId }: { chatId: string }) {
   const ta = useRef<HTMLTextAreaElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
+  const cameraInput = useRef<HTMLInputElement>(null)
   const [hi, setHi] = useState(0)
   const [dismissed, setDismissed] = useState(false)
   const [dropping, setDropping] = useState(false)
@@ -765,11 +766,23 @@ export default function Composer({ chatId }: { chatId: string }) {
             />
           )}
           <div className="grow" />
+          <div className="composer-actions">
           <input
             ref={fileInput}
             type="file"
             accept="image/*"
             multiple
+            hidden
+            onChange={(e) => {
+              void addFiles([...(e.target.files ?? [])])
+              e.target.value = ''
+            }}
+          />
+          <input
+            ref={cameraInput}
+            type="file"
+            accept="image/*"
+            capture="environment"
             hidden
             onChange={(e) => {
               void addFiles([...(e.target.files ?? [])])
@@ -812,6 +825,11 @@ export default function Composer({ chatId }: { chatId: string }) {
               <Smartphone size={16} />
             </button>
           )}
+          {isPhone && (
+            <button className="icon-btn" title="Take a photo" onClick={() => cameraInput.current?.click()}>
+              <Camera size={16} />
+            </button>
+          )}
           <button className="icon-btn" title="Attach images (or paste / drop them)" onClick={() => fileInput.current?.click()}>
             <ImagePlus size={16} />
           </button>
@@ -844,6 +862,7 @@ export default function Composer({ chatId }: { chatId: string }) {
               </button>
             </>
           )}
+          </div>
         </div>
       </div>
       {coldConfirm && (
