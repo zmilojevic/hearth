@@ -4,7 +4,7 @@ import type { RemoteStateEvent, SessionSummary, LiveChat, PermissionRequest, Per
 import { applySdkMessage, applyTranscript, emptyModel, restoreLive, restoreBackgroundAgents, restoreFinishedAgents, findTool, type ChatModel, type Block } from './reduce'
 import type { WfGraph, WorkflowFile, WorkflowReadResult, WorkflowScope } from '../../shared/workflow'
 import type { ImageAttachment } from './images'
-import { basename, projectRoot, isPhone } from './util'
+import { basename, projectRoot, isPhone, chatStillWorking } from './util'
 import { RATE_LIMIT, accountLabel, pickAutoSwitchAccount } from './accounts'
 import { playChime } from './sound'
 import { handoffText } from './handoff'
@@ -2254,11 +2254,7 @@ function permissionText(req: PermissionRequest, who = 'Claude'): string {
   return clip120(`${who} wants to use ${req.toolName}${typeof target === 'string' ? ` on ${target}` : ''}`)
 }
 
-/** Background work (tasks, workflows, subagents) that will start another turn when it ends. */
-function stillWorking(c: Chat): boolean {
-  const live = (st: string): boolean => st === 'pending' || st === 'running' || st === 'paused'
-  return c.tasks.some((t) => !t.ambient && live(t.status)) || c.subagents.some((a) => a.status === 'running')
-}
+const stillWorking = chatStillWorking
 
 /** Notify only when the user can't see that chat right now. */
 function maybeNotify(chatId: string, body: string, kind: 'done' | 'attention'): void {

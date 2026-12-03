@@ -192,3 +192,9 @@ export function paceBudget(p: UsagePace, now = Date.now()): { budget: number; da
   const ratio = budget > 0 ? p.usedToday / budget : p.usedToday > 0 ? 2 : 0
   return { budget, days, ratio }
 }
+
+/** Background work (tasks, workflows, subagents) that will start another turn when it ends. */
+export function chatStillWorking(c: { tasks?: { ambient?: boolean; status: string }[]; subagents?: { status: string }[] }): boolean {
+  const live = (st: string): boolean => st === 'pending' || st === 'running' || st === 'paused'
+  return !!c.tasks?.some((t) => !t.ambient && live(t.status)) || !!c.subagents?.some((a) => a.status === 'running')
+}

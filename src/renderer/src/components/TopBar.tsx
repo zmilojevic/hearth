@@ -1,6 +1,6 @@
 import { ChevronLeft, Minus, Square, X, GitBranch, Folder, MessageCircle, FolderGit2, ArrowUpCircle, ChartColumn } from 'lucide-react'
 import { useStore, isGeneral } from '../store'
-import { projectName, shortPath, worktreeOf, modLabel, isPhone } from '../util'
+import { projectName, shortPath, worktreeOf, modLabel, isPhone, chatStillWorking } from '../util'
 import { useEffect, useState } from 'react'
 import ContextMeter from './ContextMeter'
 import UsageMeter from './UsageMeter'
@@ -12,9 +12,10 @@ import { openFolderInEditor } from '../openIn'
 /** idle renders no dot (just the spacer); waiting-on-you, busy and finished-unseen do. */
 export type DotState = 'ask' | 'busy' | 'on' | 'idle'
 export const DOT_TITLE: Record<DotState, string> = { ask: 'Waiting for your answer', busy: 'Working', on: 'Finished, not viewed yet', idle: 'Idle' }
-export function dotState(c: { status: string; unread: boolean; pending?: unknown[] }): DotState {
+export function dotState(c: { status: string; unread: boolean; pending?: unknown[]; tasks?: { ambient?: boolean; status: string }[]; subagents?: { status: string }[] }): DotState {
   if (c.pending?.length) return 'ask'
   if (c.status === 'running' || c.status === 'compacting') return 'busy'
+  if (chatStillWorking(c)) return 'busy'
   return c.unread ? 'on' : 'idle'
 }
 
