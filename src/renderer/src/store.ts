@@ -342,6 +342,7 @@ interface State {
   deleteSession(s: SessionSummary): Promise<void>
   /** Close its chats, delete all its transcripts, forget pin and order. */
   removeProject(cwd: string): Promise<void>
+  setSessionSortTime(sessionId: string, t: number): void
   setProjectDefaults(root: string, d: ProjectDefaults | null): void
   /** Display name only; empty or the folder name resets it. */
   renameProject(cwd: string, name: string): void
@@ -1825,6 +1826,12 @@ export const useStore = create<State>()(
       })
     },
 
+    setSessionSortTime(sessionId, t) {
+      set((s) => {
+        s.sessionSortTime[sessionId] = t
+        prefs.set('sessionSortTime', s.sessionSortTime)
+      })
+    },
     async removeProject(cwd) {
       const st = get()
       const exits: Promise<void>[] = []

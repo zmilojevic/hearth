@@ -1,5 +1,5 @@
 import type React from 'react'
-import { Fragment, useMemo, useRef, useState, useEffect } from 'react'
+import { Fragment, useCallback, useMemo, useRef, useState, useEffect } from 'react'
 import { Plus, Search, Clock, FolderGit2, FolderPlus, ChevronRight, Pencil, Trash2, GitFork, FolderOpen, Pin, PinOff, MessageSquarePlus, ChevronsDownUp, ChevronsUpDown, XCircle, FolderX, Flame, Snowflake, Check, MessageCircle, GitBranchPlus, Code, SquareTerminal, Smartphone, SlidersHorizontal, Workflow, Archive, ArchiveRestore, StickyNote, ArrowRightLeft, RotateCw } from 'lucide-react'
 import { openFolderInEditor, openTerminalAt } from '../openIn'
 import { useStore, KEEP_WARM_MAX_IDLE_MS, isGeneral, engineFor } from '../store'
@@ -128,6 +128,10 @@ export default function Sidebar() {
   const [renamingProject, setRenamingProject] = useState<{ cwd: string; name: string } | null>(null)
   const [dragging, setDragging] = useState<string | null>(null)
   const [dragOver, setDragOver] = useState<string | null>(null)
+  // Chat-row reordering within a group (separate from the project drag above).
+  const [rowDrag, setRowDrag] = useState<{ cwd: string; id: string } | null>(null)
+  const [rowDrop, setRowDrop] = useState<{ id: string; after: boolean } | null>(null)
+  const setSessionSortTime = useStore((s) => s.setSessionSortTime)
   const newChat = useStore((s) => s.newChat)
   const codexOn = useStore((s) => !!s.codexStatus?.installed)
   const newGeneralChat = useStore((s) => s.newGeneralChat)
@@ -189,6 +193,7 @@ export default function Sidebar() {
   const onDisk = useMemo(() => new Set(sessions.map((s) => s.sessionId)), [sessions])
 
   // Projects in their saved order, then the general "Chats" group (always, unless a search matches nothing in it).
+  const sortTime = useCallback((x: SessionSummary): number => sessionSortTime[x.sessionId] ?? x.createdAt ?? x.lastModified, [sessionSortTime])
   const allGroups = useMemo<Group[]>(() => {
     const q = search.trim().toLowerCase()
     // Search ignores the time window; browsing applies it.
@@ -236,7 +241,6 @@ export default function Sidebar() {
     const out = [...byCwd.values()]
     // Newest-created first; a cleared chat's replacement session inherits the old row's
     // sort time (sessionSortTime), so it keeps its slot.
-    const sortTime = (x: SessionSummary): number => sessionSortTime[x.sessionId] ?? x.createdAt ?? x.lastModified
     out.push(general)
     for (const g of out) g.sessions.sort((a, b) => sortTime(b) - sortTime(a))
     // Projects keep their saved order no matter which one was active last; a project
@@ -252,7 +256,7 @@ export default function Sidebar() {
       return b.latest - a.latest
     })
     return q && general.sessions.length === 0 ? projects : [...projects, general]
-  }, [sessions, chats, search, recentHours, pinnedProjects, projectOrder, projectNames, hiddenSessions, showArchived, sessionSortTime, generalDir])
+  }, [sessions, chats, search, recentHours, pinnedProjects, projectOrder, projectNames, hiddenSessions, showArchived, sessionSortTime, generalDir, sortTime])
   const groups = useMemo(() => allGroups.filter((g) => !g.general), [allGroups])
   // Exit transitions: removed rows / projects stay (leaving) until their collapse animation has run.
   // Full-text hits in message bodies (debounced; stale answers dropped by the sequence number).
@@ -914,6 +918,51 @@ export default function Sidebar() {
                           keepWarm={keepWarm.includes(s.sessionId)}
                           remote={remoteSessions.includes(s.sessionId) ? (chat ? (remoteStates[chat.chatId]?.state ?? 'connecting') : 'on') : undefined}
                           warmedAt={warmedAt[s.sessionId]}
+                          draggable={!isPhone && !leaving}
+                          dragging={rowDrag?.id === s.sessionId}
+                          dropEdge={rowDrop?.id === s.sessionId && rowDrag?.id !== s.sessionId ? (rowDrop.after ? 'after' : 'before') : undefined}
+                          onDragStart={(e) => {
+                            if (isPhone || leaving) return e.preventDefault()
+                            e.stopPropagation()
+                            e.dataTransfer.effectAllowed = 'move'
+                            e.dataTransfer.setData('application/x-hearth-session', s.sessionId)
+                            setRowDrag({ cwd: g.cwd, id: s.sessionId })
+                          }}
+                          onDragEnd={() => {
+                            setRowDrag(null)
+                            setRowDrop(null)
+                          }}
+                          onDragOver={(e) => {
+                            if (!rowDrag || rowDrag.cwd !== g.cwd || rowDrag.id === s.sessionId || leaving) return
+                            e.preventDefault()
+                            e.dataTransfer.dropEffect = 'move'
+                            const r = e.currentTarget.getBoundingClientRect()
+                            const after = e.clientY > r.top + r.height / 2
+                            if (rowDrop?.id !== s.sessionId || rowDrop.after !== after) setRowDrop({ id: s.sessionId, after })
+                          }}
+                          onDragLeave={() => {
+                            if (rowDrop?.id === s.sessionId) setRowDrop(null)
+                          }}
+                          onDrop={(e) => {
+                            if (!rowDrag || rowDrag.cwd !== g.cwd || rowDrag.id === s.sessionId) return
+                            e.preventDefault()
+                            const dragId = rowDrag.id
+                            const after = rowDrop?.id === s.sessionId ? rowDrop.after : e.clientY > e.currentTarget.getBoundingClientRect().top + e.currentTarget.getBoundingClientRect().height / 2
+                            setRowDrag(null)
+                            setRowDrop(null)
+                            const all = bucket.filter((b) => !b.leaving).map((b) => b.item.s)
+                            const from = all.findIndex((x) => x.sessionId === dragId)
+                            if (from < 0) return
+                            const list = all.filter((x) => x.sessionId !== dragId)
+                            const idx = list.findIndex((x) => x.sessionId === s.sessionId)
+                            if (idx < 0) return
+                            const ins = after ? idx + 1 : idx
+                            if (ins === from) return // same position
+                            const prev = list[ins - 1]
+                            const next = list[ins]
+                            const t = prev && next ? (sortTime(prev) + sortTime(next)) / 2 : prev ? sortTime(prev) - 60_000 : sortTime(next) + 60_000
+                            setSessionSortTime(dragId, t)
+                          }}
                           onOpen={() => openAndFocus(openSession, s)}
                           onMenu={(e) => {
                             e.preventDefault()
@@ -1463,6 +1512,14 @@ function SessionRow({
   keepWarm,
   remote,
   warmedAt,
+  draggable,
+  dragging,
+  dropEdge,
+  onDragStart,
+  onDragEnd,
+  onDragOver,
+  onDragLeave,
+  onDrop,
   onOpen,
   onMenu,
   onDelete,
@@ -1485,6 +1542,14 @@ function SessionRow({
   /** Remote Control switched on for this session (state of the live connection, if any). */
   remote?: string
   warmedAt?: number
+  draggable?: boolean
+  dragging?: boolean
+  dropEdge?: 'before' | 'after'
+  onDragStart?: (e: React.DragEvent<HTMLButtonElement>) => void
+  onDragEnd?: (e: React.DragEvent<HTMLButtonElement>) => void
+  onDragOver?: (e: React.DragEvent<HTMLButtonElement>) => void
+  onDragLeave?: (e: React.DragEvent<HTMLButtonElement>) => void
+  onDrop?: (e: React.DragEvent<HTMLButtonElement>) => void
   onOpen: () => void
   onMenu: (e: React.MouseEvent) => void
   onDelete: () => void
@@ -1528,8 +1593,14 @@ function SessionRow({
   const wt = s.cwd ? worktreeOf(s.cwd) : null
   return (
     <button
-      className={`row ${active ? 'active' : ''}${leaving ? ' leaving' : ''}${archived ? ' archived' : ''}`}
+      className={`row ${active ? 'active' : ''}${leaving ? ' leaving' : ''}${archived ? ' archived' : ''}${dragging ? ' dragging' : ''}${dropEdge ? ` drop-${dropEdge}` : ''}`}
       inert={leaving}
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
       ref={(el) => (leaving ? animateOut(el) : resetOut(el))}
       data-sid={s.sessionId}
       onClick={onOpen}
