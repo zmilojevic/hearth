@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { useStore, isGeneral } from '../store'
-import { isPhone } from '../util'
+import { isPhone, isClaude } from '../util'
 import type { SkillInfo } from '@shared/types'
 
 function focusComposer(): void {
@@ -67,7 +67,7 @@ export default function SkillsCorner({ chatId }: { chatId: string }) {
   const [pane, setPane] = useState<HTMLElement | null>(null)
   const [gutter, setGutter] = useState(false)
 
-  const eligible = !isPhone && !!cwd && engine !== 'codex' && !(generalDir && cwd === generalDir) && !isGeneral(cwd)
+  const eligible = !isPhone && !!cwd && isClaude(engine) && !(generalDir && cwd === generalDir) && !isGeneral(cwd)
   const active = eligible && mode !== 'hidden'
 
   useEffect(() => {

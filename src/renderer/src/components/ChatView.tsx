@@ -2,11 +2,12 @@ import { useEffect, useRef } from 'react'
 import { useStore, isGeneral } from '../store'
 import MessageItem from './MessageItem'
 import PermissionCard from './PermissionCard'
-import { fmtCost, fmtDuration, fmtTokens, isPhone } from '../util'
+import { fmtCost, fmtDuration, fmtTokens, isPhone, isClaude } from '../util'
 import { AlertTriangle, Bot, Info } from 'lucide-react'
 import { subagentLine } from './ToolCard'
 import { useNow } from '../hooks'
 import { CodexLoginCard } from './CodexCards'
+import { LocalDownCard } from './LocalCards'
 import { RATE_LIMIT, accountLabel, limitPressure, loggedInAccounts, tokensText } from '../accounts'
 
 /** "1h 20m" until a future timestamp. */
@@ -104,10 +105,10 @@ export default function ChatView({ chatId }: { chatId: string }) {
   const orphanPending = chat.pending.filter((p) => !chat.messages.some((m) => m.blocks.some((b) => b.kind === 'tool_use' && b.id === p.toolUseID)))
   const busy = chat.status === 'running' || chat.status === 'compacting'
   const others = loggedInAccounts(accounts).filter((a) => a.id !== (chat.account ?? accounts.active))
-  const handoffTo = codexReady ? (chat.engine === 'codex' ? 'claude' : 'codex') : null
+  const handoffTo = codexReady && chat.engine !== 'local' ? (chat.engine === 'codex' ? 'claude' : 'codex') : null
   const errorOffersSwitch = !!chat.error && !writerBusy && RATE_LIMIT.test(chat.error)
   const pressure =
-    chat.engine !== 'codex' && !isPhone && switchAt > 0 && others.length > 0 && chat.status === 'idle' && !errorOffersSwitch
+    isClaude(chat.engine) && !isPhone && switchAt > 0 && others.length > 0 && chat.status === 'idle' && !errorOffersSwitch
       ? limitPressure(chat, claudeUsage, accounts, switchAt)
       : null
   const chatAccount = chat.account ?? accounts.active
@@ -149,6 +150,7 @@ export default function ChatView({ chatId }: { chatId: string }) {
         )}
         <SubagentsLive chatId={chatId} busy={busy} />
         {chat.engine === 'codex' && <CodexLoginCard />}
+        {chat.engine === 'local' && <LocalDownCard />}
         {writerBusy && (
           <div className="info-note">
             <Info size={14} />
@@ -168,7 +170,7 @@ export default function ChatView({ chatId }: { chatId: string }) {
             ) : (
               <span>{chat.error}</span>
             )}
-            {chat.engine !== 'codex' && !isPhone && RATE_LIMIT.test(chat.error) &&
+            {isClaude(chat.engine) && !isPhone && RATE_LIMIT.test(chat.error) &&
               loggedInAccounts(accounts)
                 .filter((a) => a.id !== (chat.account ?? accounts.active))
                 .map((a) => (
@@ -200,7 +202,7 @@ export default function ChatView({ chatId }: { chatId: string }) {
                 Continue in {handoffTo === 'codex' ? 'Codex' : 'Claude'}
               </button>
             )}
-            {costHint && chat.engine !== 'codex' && !isPhone && RATE_LIMIT.test(chat.error) && <span className="muted small switch-cost">{costHint}</span>}
+            {costHint && isClaude(chat.engine) && !isPhone && RATE_LIMIT.test(chat.error) && <span className="muted small switch-cost">{costHint}</span>}
           </div>
         )}
         {showSwitchNote && pressure && (
@@ -251,7 +253,7 @@ export default function ChatView({ chatId }: { chatId: string }) {
         )}
         {!busy && !general && chat.lastTurn && (
           <div className="turn-stats muted small">
-            {fmtDuration(chat.lastTurn.durationMs)} · {fmtTokens(chat.lastTurn.inputTokens)} in / {fmtTokens(chat.lastTurn.outputTokens)} out{chat.engine === 'codex' ? '' : ` · ${fmtCost(chat.lastTurn.cost)} this turn`}
+            {fmtDuration(chat.lastTurn.durationMs)} · {fmtTokens(chat.lastTurn.inputTokens)} in / {fmtTokens(chat.lastTurn.outputTokens)} out{!isClaude(chat.engine) ? '' : ` · ${fmtCost(chat.lastTurn.cost)} this turn`}
           </div>
         )}
         <div className="chat-tail" />

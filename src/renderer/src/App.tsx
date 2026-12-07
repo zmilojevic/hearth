@@ -90,6 +90,7 @@ export default function App() {
       void useStore.getState().checkAuth()
     }
     void useStore.getState().checkCodex()
+    void useStore.getState().checkLocal()
     void window.desktop
       .chatsDir()
       .then((dir) => useStore.setState({ generalDir: dir }))

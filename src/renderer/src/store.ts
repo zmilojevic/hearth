@@ -1,10 +1,10 @@
 import { create } from 'zustand'
 import { immer } from 'zustand/middleware/immer'
-import type { RemoteStateEvent, SessionSummary, LiveChat, PermissionRequest, PermissionMode, ModelChoice, EffortLevel, Engine, CodexMode, CodexStatus, PlanUsage, StartChatOptions, SessionMeta, ChatContext, SlashCommandInfo, AgentChoice, ContentBlock, UserContent, Theme, GitChanges, UpdateInfo, UpdateProgress, AccountsState, AuthStatus, TrayBadge } from '@shared/types'
+import type { RemoteStateEvent, SessionSummary, LiveChat, PermissionRequest, PermissionMode, ModelChoice, EffortLevel, Engine, CodexMode, CodexStatus, LocalStatus, PlanUsage, StartChatOptions, SessionMeta, ChatContext, SlashCommandInfo, AgentChoice, ContentBlock, UserContent, Theme, GitChanges, UpdateInfo, UpdateProgress, AccountsState, AuthStatus, TrayBadge } from '@shared/types'
 import { applySdkMessage, applyTranscript, emptyModel, restoreLive, restoreBackgroundAgents, restoreFinishedAgents, findTool, type ChatModel, type Block } from './reduce'
 import type { WfGraph, WorkflowFile, WorkflowReadResult, WorkflowScope } from '../../shared/workflow'
 import type { ImageAttachment } from './images'
-import { basename, projectRoot, isPhone, chatStillWorking } from './util'
+import { basename, projectRoot, isPhone, chatStillWorking, isClaude } from './util'
 import { RATE_LIMIT, accountLabel, pickAutoSwitchAccount } from './accounts'
 import { playChime } from './sound'
 import { handoffText } from './handoff'
@@ -176,6 +176,10 @@ interface State {
   codexStatus: CodexStatus | null
   codexModels: ModelChoice[]
   codexUsage: PlanUsage | null
+  /** `local:status` (LM Studio reachable + its chat models); null until the first answer. Local options are hidden unless available with a model. */
+  localStatus: LocalStatus | null
+  lastLocalModel: string
+  checkLocal(): Promise<void>
   checkCodex(): Promise<void>
   loadCodexModels(): Promise<void>
   /** Per project root: default model/effort for new, resumed and worktree chats ('default' = CLI default, absent = follow last used). */
@@ -254,7 +258,7 @@ interface State {
   /** `engine` defaults to the project's default engine; Codex chats take `codexMode` (default: last used). */
   newChat(opts: { cwd: string; model?: string; permissionMode: PermissionMode; engine?: Engine; codexMode?: CodexMode }): Promise<string>
   /** A general chat (no project folder) with the last-used model, effort and mode. */
-  newGeneralChat(): Promise<void>
+  newGeneralChat(opts?: { engine?: 'local'; model?: string }): Promise<void>
   activate(chatId: string | null): void
   openAgentView(chatId: string, toolUseId: string): void
   closeAgentView(): void
@@ -432,7 +436,7 @@ function syncKeepAwake(): void {
   const now = Date.now()
   const wanted = Object.values(st.chats).some((chat) => {
     const sid = chat.sessionId
-    if (chat.closed || !sid || chat.engine === 'codex' || !st.keepWarm.includes(sid)) return false
+    if (chat.closed || !sid || !isClaude(chat.engine) || !st.keepWarm.includes(sid)) return false
     const lastReal = chat.lastResponseAt || st.meta[sid]?.lastAt
     if (!lastReal || now - lastReal > KEEP_WARM_MAX_IDLE_MS) return false
     if (chat.status === 'running' || chat.status === 'compacting' || st.warming[sid]) return true
@@ -463,6 +467,11 @@ export interface ProjectDefaults {
   engine?: Engine
 }
 
+/** Engine of a session row / live chat (absent or unknown = claude). */
+function engineOf(e?: string): Engine {
+  return e === 'codex' || e === 'local' ? e : 'claude'
+}
+
 /** Whether the Codex engine can be offered at all (`codex:status` says installed). */
 export function codexInstalled(): boolean {
   return !!useStore.getState().codexStatus?.installed
@@ -478,14 +487,14 @@ export function modelFor(cwd: string, engine: Engine = 'claude'): string {
   const st = useStore.getState()
   const d = st.projectDefaults[projectRoot(cwd)]
   const mine = d && (d.engine ?? 'claude') === engine ? d.model : undefined
-  return mine ?? (engine === 'codex' ? st.lastCodexModel : st.lastModel)
+  return mine ?? (engine === 'codex' ? st.lastCodexModel : engine === 'local' ? st.lastLocalModel || 'default' : st.lastModel)
 }
 
 export function effortFor(cwd: string, engine: Engine = 'claude'): string {
   const st = useStore.getState()
   const d = st.projectDefaults[projectRoot(cwd)]
   const mine = d && (d.engine ?? 'claude') === engine ? d.effort : undefined
-  return mine ?? (engine === 'codex' ? st.lastCodexEffort : st.lastEffort)
+  return engine === 'local' ? 'default' : (mine ?? (engine === 'codex' ? st.lastCodexEffort : st.lastEffort))
 }
 
 /** A Codex turn failed because the login is missing or expired. */
@@ -554,6 +563,12 @@ export const useStore = create<State>()(
     codexStatus: null,
     codexModels: [],
     codexUsage: null,
+    localStatus: null,
+    lastLocalModel: prefs.get('lastLocalModel', ''),
+    async checkLocal() {
+      const st = await window.desktop.localStatus().catch(() => null)
+      if (st) set((s) => void (s.localStatus = st))
+    },
     async checkCodex() {
       const st = await window.desktop.codexStatus().catch(() => null)
       if (!st) return
@@ -593,7 +608,7 @@ export const useStore = create<State>()(
     accountUsage: {},
     async compactThenSwitch(chatId, account) {
       const c0 = get().chats[chatId]
-      if (isPhone || !c0 || c0.engine === 'codex' || c0.status === 'running' || c0.status === 'compacting') return
+      if (isPhone || !c0 || !isClaude(c0.engine) || c0.status === 'running' || c0.status === 'compacting') return
       await get().sendMessage(chatId, '/compact')
       // Wait for the compaction turn to end (status back to idle), at most 5 minutes.
       const t0 = Date.now()
@@ -743,7 +758,9 @@ export const useStore = create<State>()(
       }
       const chatId = crypto.randomUUID()
       const cwd = sess.cwd || (await window.desktop.homeDir())
-      const engine: Engine = sess.engine === 'codex' ? 'codex' : 'claude'
+      const engine = engineOf(sess.engine)
+      // A forked local chat picks its new session id here (Claude-style); Codex threads get theirs from the runner.
+      const localForkId = fork && engine === 'local' ? crypto.randomUUID() : undefined
       const codexMode = engine === 'codex' ? get().lastCodexMode : undefined
       const mode = get().lastMode
       const model = modelFor(cwd, engine)
@@ -752,6 +769,7 @@ export const useStore = create<State>()(
         void get().checkCodex()
         void get().loadCodexModels()
       }
+      if (engine === 'local') void get().checkLocal()
       set((s) => {
         s.chats[chatId] = {
           ...emptyModel(),
@@ -759,7 +777,7 @@ export const useStore = create<State>()(
           createdAt: Date.now(),
           title: fork ? `Fork of ${titleFor(sess)}` : titleFor(sess),
           cwd,
-          sessionId: fork ? undefined : sess.sessionId,
+          sessionId: fork ? localForkId : sess.sessionId,
           pending: [],
           models: [],
           requestedModel: model,
@@ -787,7 +805,7 @@ export const useStore = create<State>()(
         restoreFinishedAgents(c, entries)
         c.transcriptLoaded = true
       })
-      const opts: StartChatOptions = { chatId, cwd, permissionMode: mode, resume: sess.sessionId, fork, ...(engine === 'codex' ? { engine, codexMode } : {}) }
+      const opts: StartChatOptions = { chatId, cwd, permissionMode: mode, resume: sess.sessionId, fork, ...(engine === 'codex' ? { engine, codexMode } : engine === 'local' ? { engine, ...(localForkId ? { sessionId: localForkId } : {}) } : {}) }
       if (model !== 'default') opts.model = model
       if (effort !== 'default') opts.effort = effort as EffortLevel
       await startRunner(chatId, opts)
@@ -850,10 +868,19 @@ export const useStore = create<State>()(
       return chatId
     },
 
-    async newGeneralChat() {
+    async newGeneralChat(o) {
       const chatId = crypto.randomUUID()
-      const { generalDir: cwd, lastModel: model, lastMode: permissionMode } = get()
+      const { generalDir: cwd, lastMode: permissionMode } = get()
       if (!cwd) return
+      const local = o?.engine === 'local'
+      const model = local ? (o?.model ?? get().lastLocalModel) || 'default' : get().lastModel
+      if (local) {
+        void get().checkLocal()
+        if (o?.model) {
+          prefs.set('lastLocalModel', o.model)
+          set((s) => void (s.lastLocalModel = o.model!))
+        }
+      }
       set((s) => {
         s.chats[chatId] = {
           ...emptyModel(),
@@ -865,21 +892,21 @@ export const useStore = create<State>()(
           pending: [],
           models: [],
           requestedModel: model,
-          requestedEffort: get().lastEffort,
+          requestedEffort: local ? 'default' : get().lastEffort,
           requestedMode: permissionMode,
           transcriptLoaded: true,
           draft: '',
           unread: false,
-          ...chatExtras(),
+          ...chatExtras(local ? 'local' : 'claude'),
         }
         s.tabs.push(chatId)
         s.activeChatId = chatId
         s.workflowsRoot = null
         s.recent = [chatId, ...s.recent.filter((x) => x !== chatId)]
       })
-      const opts: StartChatOptions = { chatId, cwd, permissionMode }
+      const opts: StartChatOptions = { chatId, cwd, permissionMode, ...(local ? { engine: 'local' as const } : {}) }
       if (model !== 'default') opts.model = model
-      if (get().lastEffort !== 'default') opts.effort = get().lastEffort as EffortLevel
+      if (!local && get().lastEffort !== 'default') opts.effort = get().lastEffort as EffortLevel
       await startRunner(chatId, opts)
       refreshAfterStart(chatId)
     },
@@ -950,7 +977,7 @@ export const useStore = create<State>()(
       if (!c) return
       await window.desktop.closeChat(chatId)
       const codex = c.engine === 'codex'
-      // A Codex thread gets its id from the runner (system init); Claude sessions get theirs here.
+      // A Codex thread gets its id from the runner (system init); Claude and local sessions get theirs here.
       const sessionId = codex ? undefined : crypto.randomUUID()
       // The cleared chat keeps its sidebar slot: the old session is hidden and the new
       // one inherits its sort time (chains A -> B -> C keep A's slot).
@@ -1000,7 +1027,7 @@ export const useStore = create<State>()(
           commands: x.commands,
         })
       })
-      const opts: StartChatOptions = { chatId, cwd: c.cwd, permissionMode: c.requestedMode, ...(codex ? { engine: 'codex' as const, codexMode: c.codexMode } : { sessionId }) }
+      const opts: StartChatOptions = { chatId, cwd: c.cwd, permissionMode: c.requestedMode, ...(codex ? { engine: 'codex' as const, codexMode: c.codexMode } : c.engine === 'local' ? { engine: 'local' as const, sessionId } : { sessionId }) }
       if (c.requestedModel && c.requestedModel !== 'default') opts.model = c.requestedModel
       if (c.requestedEffort && c.requestedEffort !== 'default') opts.effort = c.requestedEffort as EffortLevel
       await startRunner(chatId, opts)
@@ -1009,7 +1036,7 @@ export const useStore = create<State>()(
 
     async rewindChat(chatId, userMsgId, { restoreFiles }) {
       const c = get().chats[chatId]
-      if (!c || c.engine === 'codex' || !c.sessionId || c.status === 'running' || c.status === 'compacting') return
+      if (!c || !isClaude(c.engine) || !c.sessionId || c.status === 'running' || c.status === 'compacting') return
       const idx = c.messages.findIndex((m) => m.id === userMsgId && m.role === 'user')
       if (idx < 0) return
       const oldId = c.sessionId
@@ -1108,7 +1135,7 @@ export const useStore = create<State>()(
           c.totalCost = 0 // cost counter restarts with the new CLI process
           c.error = undefined
         })
-        const opts: StartChatOptions = { chatId, cwd: before.cwd, permissionMode: before.requestedMode, ...(before.engine === 'codex' ? { engine: 'codex' as const, codexMode: before.codexMode } : {}) }
+        const opts: StartChatOptions = { chatId, cwd: before.cwd, permissionMode: before.requestedMode, ...(before.engine === 'codex' ? { engine: 'codex' as const, codexMode: before.codexMode } : before.engine === 'local' ? { engine: 'local' as const, ...(before.sessionId ? { sessionId: before.sessionId } : {}) } : {}) }
         // A chat that never got a turn has no transcript to resume yet.
         if (before.sessionId && before.messages.length) opts.resume = before.sessionId
         if (before.requestedModel && before.requestedModel !== 'default') opts.model = before.requestedModel
@@ -1241,7 +1268,7 @@ export const useStore = create<State>()(
       const st = get()
       for (const chat of Object.values(st.chats)) {
         const sid = chat.sessionId
-        if (chat.closed || !sid || chat.engine === 'codex' || !st.keepWarm.includes(sid)) continue
+        if (chat.closed || !sid || !isClaude(chat.engine) || !st.keepWarm.includes(sid)) continue
         if (chat.status !== 'idle' || chat.pending.length) continue
         const now = Date.now()
         if (get().warming[sid] || now < (get().warmRetryAt[sid] ?? 0)) continue
@@ -1361,7 +1388,7 @@ export const useStore = create<State>()(
       const st = get()
       for (const [chatId, c] of Object.entries(st.chats)) {
         if (
-          c.engine !== 'codex' &&
+          isClaude(c.engine) &&
           !c.closed &&
           c.messages.length === 0 &&
           c.pending.length === 0 &&
@@ -1393,7 +1420,7 @@ export const useStore = create<State>()(
 
     async continueWithAccount(chatId, account, switchOpts) {
       const before = get().chats[chatId]
-      if (isPhone || !before || before.engine === 'codex') return
+      if (isPhone || !before || !isClaude(before.engine)) return
       await window.desktop.accountsSetActive(account)
       set((s) => {
         const c = s.chats[chatId]
@@ -1481,10 +1508,13 @@ export const useStore = create<State>()(
     },
 
     async setModel(chatId, model) {
-      const codex = get().chats[chatId]?.engine === 'codex'
-      prefs.set(codex ? 'lastCodexModel' : 'lastModel', model)
+      const eng = get().chats[chatId]?.engine
+      const codex = eng === 'codex'
+      const local = eng === 'local'
+      prefs.set(codex ? 'lastCodexModel' : local ? 'lastLocalModel' : 'lastModel', model)
       set((s) => {
         if (codex) s.lastCodexModel = model
+        else if (local) s.lastLocalModel = model
         else s.lastModel = model
         const c = s.chats[chatId]
         if (c) c.requestedModel = model
@@ -1493,6 +1523,7 @@ export const useStore = create<State>()(
     },
 
     async setEffort(chatId, effort) {
+      if (get().chats[chatId]?.engine === 'local') return
       const codex = get().chats[chatId]?.engine === 'codex'
       prefs.set(codex ? 'lastCodexEffort' : 'lastEffort', effort)
       set((s) => {
@@ -1508,6 +1539,7 @@ export const useStore = create<State>()(
     },
 
     async setMode(chatId, mode) {
+      if (get().chats[chatId]?.engine === 'local') return
       if (get().chats[chatId]?.engine === 'codex') {
         prefs.set('lastCodexMode', mode)
         set((s) => {
@@ -1909,7 +1941,7 @@ const autoSwitched = new Set<string>()
 function maybeAutoSwitch(chatId: string): boolean {
   const s = useStore.getState()
   const c = s.chats[chatId]
-  if (isPhone || !s.autoSwitchAccount || !c || c.engine === 'codex' || c.closed || !c.error || !RATE_LIMIT.test(c.error) || autoSwitched.has(chatId)) return false
+  if (isPhone || !s.autoSwitchAccount || !c || !isClaude(c.engine) || c.closed || !c.error || !RATE_LIMIT.test(c.error) || autoSwitched.has(chatId)) return false
   const target = pickAutoSwitchAccount(s.accounts, c.account ?? s.accounts.active, s.accountUsage)
   if (!target) return false
   autoSwitched.add(chatId)
@@ -1949,7 +1981,7 @@ async function attachLive(chatId: string, o: { background: boolean; title?: stri
   const st = useStore.getState()
   const sess = res.sessionId ? st.sessions.find((x) => x.sessionId === res.sessionId) : undefined
   const title = o.title ?? (sess ? titleFor(sess) : 'New chat')
-  const engine: Engine = res.engine === 'codex' ? 'codex' : 'claude'
+  const engine = engineOf(res.engine)
   const model = res.model ?? modelFor(res.cwd, engine)
   const effort = effortFor(res.cwd, engine)
   useStore.setState((s) => {
@@ -2081,7 +2113,7 @@ async function reattachAll(): Promise<void> {
  */
 async function startRunner(chatId: string, opts: StartChatOptions): Promise<void> {
   // The project note goes into the system prompt of every Claude project chat (start, resume, fork, clear, rewind, account switch).
-  if (opts.engine !== 'codex' && !isGeneral(opts.cwd) && opts.appendSystemPrompt === undefined) {
+  if (isClaude(opts.engine) && !isGeneral(opts.cwd) && opts.appendSystemPrompt === undefined) {
     const note = useStore.getState().projectNotes[projectRoot(opts.cwd)]
     if (note) opts = { ...opts, appendSystemPrompt: note }
   }
@@ -2112,7 +2144,7 @@ function appendUserMessage(c: Chat, uuid: string, text: string, blocks?: Block[]
 async function enableRemote(chatId: string): Promise<void> {
   const st = useStore.getState()
   const c = st.chats[chatId]
-  if (!c || c.closed || !c.sessionId || c.engine === 'codex' || isGeneral(c.cwd)) return
+  if (!c || c.closed || !c.sessionId || !isClaude(c.engine) || isGeneral(c.cwd)) return
   const sid = c.sessionId
   const branch = st.meta[sid]?.gitBranch ?? st.sessions.find((x) => x.sessionId === sid)?.gitBranch
   await window.desktop.remoteEnable(chatId, {
@@ -2188,7 +2220,7 @@ function refreshAfterStart(chatId: string): void {
     const c = useStore.getState().chats[chatId]
     if (c && !c.closed && !c.context) void window.desktop.requestContext?.(chatId)
   })
-  if (useStore.getState().chats[chatId]?.engine === 'codex') return
+  if (!isClaude(useStore.getState().chats[chatId]?.engine)) return
   void refreshCommands(chatId)
   void refreshAgents(chatId)
 }
@@ -2482,7 +2514,7 @@ export function wireEvents(): void {
           prefs.set('sessionSortTime', s.sessionSortTime)
         }
         if (message.type === 'result' && c.error && CODEX_AUTH_ERROR.test(c.error) && s.codexStatus) s.codexStatus.loggedIn = false
-      } else if (c.error === 'authentication_failed' && !isPhone && (!c.account || c.account === s.accounts.active)) s.auth = 'out'
+      } else if (isClaude(c.engine) && c.error === 'authentication_failed' && !isPhone && (!c.account || c.account === s.accounts.active)) s.auth = 'out'
       if (message.type === 'result' && !interrupted && !c.queue.some((q) => !q.sendAt && !q.afterReset) && !stillWorking(c) && (s.activeChatId !== chatId || !document.hasFocus())) c.unread = true
       if (message.type === 'system' && message.subtype === 'commands_changed' && Array.isArray(message.commands)) {
         c.commands = message.commands.map((x: SlashCommandInfo) => ({ name: x.name, description: x.description, argumentHint: x.argumentHint, aliases: x.aliases }))

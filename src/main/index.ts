@@ -8,6 +8,8 @@ import { listSessions, getSessionMessages, renameSession, deleteSession } from '
 import { RunnerRegistry, listAllModels } from './agent'
 import { CodexServer, codexBinary } from './codex/appServer'
 import { CodexAccountService, hasAgentsMd } from './codex/account'
+import { localStatus } from './local/server'
+import { setLocalDir, listLocalSessions, localMessages, localSessionMeta, localRename, localDelete, isLocalId } from './local/sessions'
 import { listCodexSessions, codexMessages, codexSessionMeta, codexRename, codexDelete, codexUnarchive, isCodexId, invalidateCodexList } from './codex/sessions'
 import { handle, on } from './ipc'
 import { registerSharedPrefs } from './sharedPrefs'
@@ -78,6 +80,7 @@ const log = (s: string): void => {
 }
 // General chats run in this folder; it must exist before any runner starts.
 mkdirSync(CHATS_DIR, { recursive: true })
+setLocalDir(() => join(app.getPath('userData'), 'local-chats'))
 const codexServer = new CodexServer((s) => log(s), app.getVersion())
 const codexAccount = new CodexAccountService(codexServer, log, (u) => emit('codex:usageChanged', u))
 // Live rate_limit_events of every Claude runner feed the usage cache of that runner's account.
@@ -156,6 +159,8 @@ function createWindow(): void {
 // Codex threads live in ~/.codex (listed through the app-server). A session id is routed to Codex when the caller passes
 // engine 'codex', or (engine omitted) when the id is a known Codex thread id (seen in sessions:list or started here).
 const isCodex = (sessionId: string, engine?: Engine): boolean => engine === 'codex' || (engine === undefined && isCodexId(sessionId))
+// Local-LLM chats (docs/local.md) live in <userData>/local-chats; same routing rule (explicit engine, else a file for that id exists).
+const isLocal = (sessionId: string, engine?: Engine): boolean => engine === 'local' || (engine === undefined && isLocalId(sessionId))
 
 handle('sessions:list', async (_ctx) => {
   // Codex failures never break the Claude list (listCodexSessions never throws).
@@ -163,10 +168,11 @@ handle('sessions:list', async (_ctx) => {
   const all = await listSessions({ limit: 2000 })
   // The SDK omits cwd when the first user line is huge (pasted image); read it from the transcript instead.
   const filled = await Promise.all(all.map(async (s) => (s.cwd ? s : { ...s, cwd: (await sessionCwd(s.sessionId)) ?? undefined })))
-  return [...filled.filter((s) => s.cwd), ...(await codexRows)]
+  return [...filled.filter((s) => s.cwd), ...(await codexRows), ...listLocalSessions()]
 })
 
 handle('sessions:messages', async (_ctx, sessionId: string, cwd?: string, engine?: Engine) => {
+  if (isLocal(sessionId, engine)) return localMessages(sessionId)
   if (isCodex(sessionId, engine)) return codexMessages(codexServer, sessionId)
   return getSessionMessages(sessionId, { dir: cwd })
 })
@@ -179,12 +185,16 @@ handle('sessions:search', (_ctx, query: string, limit?: number) => searchTranscr
 
 handle('sessions:meta', async (_ctx, items: { sessionId: string; cwd: string; engine?: Engine }[]) => {
   const out = await Promise.all(
-    items.map((i): Promise<SessionMeta | null> => (isCodex(i.sessionId, i.engine) ? codexSessionMeta(codexServer, i.sessionId) : readSessionMeta(i.sessionId, i.cwd).catch(() => null))),
+    items.map((i): Promise<SessionMeta | null> => (isLocal(i.sessionId, i.engine) ? Promise.resolve(localSessionMeta(i.sessionId)) : isCodex(i.sessionId, i.engine) ? codexSessionMeta(codexServer, i.sessionId) : readSessionMeta(i.sessionId, i.cwd).catch(() => null))),
   )
   return out.filter(Boolean)
 })
 
 handle('sessions:rename', async (_ctx, sessionId: string, title: string, cwd?: string, engine?: Engine) => {
+  if (isLocal(sessionId, engine)) {
+    localRename(sessionId, title)
+    return
+  }
   if (isCodex(sessionId, engine)) return codexRename(codexServer, sessionId, title)
   await renameSession(sessionId, title, { dir: cwd })
 })
@@ -195,6 +205,7 @@ handle('sessions:unarchive', async (_ctx, sessionId: string) => {
 })
 
 handle('sessions:delete', async (_ctx, sessionId: string, cwd?: string, engine?: Engine) => {
+  if (isLocal(sessionId, engine)) return localDelete(sessionId)
   if (isCodex(sessionId, engine)) return codexDelete(codexServer, sessionId)
   await deleteSession(sessionId, { dir: cwd })
 })
@@ -204,7 +215,8 @@ handle('sessions:delete', async (_ctx, sessionId: string, cwd?: string, engine?:
 handle('sessions:deleteProject', async (_ctx, cwd: string, sessionIds: string[]) => {
   for (const id of sessionIds) {
     try {
-      if (isCodexId(id)) await codexDelete(codexServer, id)
+      if (isLocalId(id)) localDelete(id)
+      else if (isCodexId(id)) await codexDelete(codexServer, id)
       else await deleteSession(id, { dir: cwd })
     } catch (err) {
       log(`deleteProject: ${id}: ${String(err)}`)
@@ -422,6 +434,7 @@ handle('codex:login', () => {
 })
 handle('codex:usage', () => codexAccount.usage())
 handle('codex:models', () => codexAccount.models())
+handle('local:status', () => localStatus(true))
 handle('codex:hasAgentsMd', (_ctx, cwd: string) => hasAgentsMd(cwd))
 handle('auth:login', (_ctx, account?: string) => {
   const bin = claudeBinary()

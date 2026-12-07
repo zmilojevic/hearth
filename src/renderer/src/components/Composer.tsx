@@ -6,8 +6,8 @@ import ScheduleButton, { scheduleLabel } from './ScheduleButton'
 import TasksStrip from './TasksStrip'
 import { AgentsMdCard } from './CodexCards'
 import { useStore, isGeneral, codexInstalled } from '../store'
-import { EFFORT_LEVELS, PERMISSION_MODES, CODEX_MODES, type CodexMode, type PermissionMode, type SlashCommandInfo, type AgentChoice } from '@shared/types'
-import { latestModels, modelLabel, fmtTokens, modLabel, isPhone, defaultContextWindow } from '../util'
+import { EFFORT_LEVELS, PERMISSION_MODES, CODEX_MODES, type CodexMode, type PermissionMode, type SlashCommandInfo, type AgentChoice, type ModelChoice } from '@shared/types'
+import { latestModels, modelLabel, fmtTokens, modLabel, isPhone, defaultContextWindow, isClaude } from '../util'
 import { dataUrl, readImages, type ImageAttachment } from '../images'
 
 const FALLBACK_MODELS: { value: string; displayName: string; description?: string }[] = [
@@ -149,6 +149,11 @@ export default function Composer({ chatId }: { chatId: string }) {
   const remote = useStore((s) => s.remote[chatId])
   const sid = chat?.sessionId
   const codex = chat?.engine === 'codex'
+  const local = chat?.engine === 'local'
+  /** Codex and local chats lack every Claude-only feature (cache, pickers, plan mode, tasks, Remote Control). */
+  const nonClaude = !!chat && !isClaude(chat.engine)
+  const localStatus = useStore((s) => s.localStatus)
+  const localOn = !!localStatus?.available && localStatus.models.length > 0
   const codexModels = useStore((s) => s.codexModels)
   const codexLoggedIn = useStore((s) => !!s.codexStatus?.loggedIn)
   const codexReady = useStore((s) => !!s.codexStatus?.installed)
@@ -157,7 +162,7 @@ export default function Composer({ chatId }: { chatId: string }) {
   const warmedAt = useStore((s) => (sid ? s.warmedAt[sid] ?? 0 : 0))
   const cacheTtl = useStore((s) => (sid ? s.meta[sid]?.cacheTtlMs : undefined) ?? 300_000)
   const cacheBusy = chat?.status === 'running' || chat?.status === 'compacting'
-  const coldAt = !codex && lastAt && chat.messages.length > 0 ? Math.max(lastAt, warmedAt) + cacheTtl : 0
+  const coldAt = !nonClaude && lastAt && chat.messages.length > 0 ? Math.max(lastAt, warmedAt) + cacheTtl : 0
   const [, setColdTick] = useState(0)
   useEffect(() => {
     if (!coldAt || cacheBusy) return
@@ -209,7 +214,7 @@ export default function Composer({ chatId }: { chatId: string }) {
   }, [chat?.draft])
 
   const draft = chat?.draft ?? ''
-  const slashQuery = !codex && /^\/\S*$/.test(draft) ? draft.slice(1) : null
+  const slashQuery = !nonClaude && /^\/\S*$/.test(draft) ? draft.slice(1) : null
 
   const allCommands = useMemo<SlashCommandInfo[]>(() => {
     if (!chat) return []
@@ -226,7 +231,7 @@ export default function Composer({ chatId }: { chatId: string }) {
   const slashOpen = slashQuery != null && !dismissed && matches.length > 0
 
   // @ mentions (agents and files): the token ending at the caret, e.g. "fix this @exp" or `@"my dir/`.
-  const mentionMatch = slashQuery == null && !general && !codex ? /(^|\s)@("[^"\n]*|[^\s@"]*)$/.exec(draft.slice(0, caret)) : null
+  const mentionMatch = slashQuery == null && !general && !nonClaude ? /(^|\s)@("[^"\n]*|[^\s@"]*)$/.exec(draft.slice(0, caret)) : null
   const mentionQuery = mentionMatch ? mentionMatch[2].replace(/^"/, '') : null
   const agentMatches = useMemo(
     () => (mentionQuery == null || /[/~]/.test(mentionQuery) ? [] : rankAgents(chat?.agents ?? [], mentionQuery)),
@@ -274,9 +279,9 @@ export default function Composer({ chatId }: { chatId: string }) {
 
   // Warm the CLI's file index once per runner generation.
   useEffect(() => {
-    if (general || codex || runnerGen == null) return
+    if (general || nonClaude || runnerGen == null) return
     void window.desktop.fileSuggestions(chatId, '')
-  }, [chatId, runnerGen, general, codex])
+  }, [chatId, runnerGen, general, nonClaude])
 
   // Prompt history (Up/Down like a terminal): sent prompts of this chat, newest last.
   const history = useMemo<string[]>(() => {
@@ -337,6 +342,11 @@ export default function Composer({ chatId }: { chatId: string }) {
   useEffect(() => {
     menuRef.current?.querySelector('.dd-item.hi')?.scrollIntoView({ block: 'nearest' })
   }, [hi, pickerOpen])
+
+  // A general chat refreshes the LM Studio status when it opens, so the "Local" models are current.
+  useEffect(() => {
+    if (general) void useStore.getState().checkLocal()
+  }, [chatId, general])
 
   // Fresh chats can switch engine from the model picker: load the GPT list once that's possible.
   const canLoadCodex = !general && !!chat && chat.messages.length === 0 && codexReady && codexLoggedIn
@@ -458,7 +468,12 @@ export default function Composer({ chatId }: { chatId: string }) {
     if (imgs.length) addAttachments(chatId, imgs)
   }
 
-  const models = chat.models.length ? chat.models : codex && codexModels.length ? codexModels : FALLBACK_MODELS
+  const localModels: ModelChoice[] = (localStatus?.models ?? []).map((m) => ({
+    value: m.id,
+    displayName: m.id,
+    description: [m.vision ? 'Vision' : '', m.loaded ? 'loaded' : 'loads on first use', m.contextLength ? `${Math.round(m.contextLength / 1000)}k max context` : ''].filter(Boolean).join(' · '),
+  }))
+  const models = local ? localModels : chat.models.length ? chat.models : codex && codexModels.length ? codexModels : FALLBACK_MODELS
   const currentModel = chat.requestedModel ?? 'default'
   // Codex: "default" means the user's configured model, which the init message names.
   const infoKey = codex && currentModel === 'default' ? (chat.model ?? currentModel) : currentModel
@@ -470,10 +485,13 @@ export default function Composer({ chatId }: { chatId: string }) {
       ? EFFORT_LEVELS.filter((e) => modelInfo.efforts!.includes(e.value))
       : EFFORT_LEVELS
   // Until the CLI reports its models, assume effort is supported.
-  const showEffort = !modelInfo || modelInfo.supportsEffort === true
+  const showEffort = !local && (!modelInfo || modelInfo.supportsEffort === true)
   const currentEffort = chat.requestedEffort ?? 'default'
   const effortName = (v?: string): string | undefined => (codex && v ? codexEffortLabel(v) : EFFORT_LEVELS.find((e) => e.value === v)?.label ?? v)
   // Fresh chat: offer the other engine's models too; picking one swaps this chat for a new one of that engine.
+  const fresh = chat.messages.length === 0 && chat.attachments.length === 0
+  // A fresh general chat can start on a local model (and a fresh local chat can go back to Claude).
+  const crossLocal = general && fresh && (local || localOn)
   const crossEngine = !general && chat.messages.length === 0 && chat.attachments.length === 0 && codexReady && codexInstalled() && codexLoggedIn
   const otherModels = codex
     ? (() => {
@@ -482,9 +500,22 @@ export default function Composer({ chatId }: { chatId: string }) {
       })()
     : codexModels
   const pickModel = async (v: string): Promise<void> => {
-    if (!v.startsWith('x:')) return void setModel(chatId, v)
+    if (!v.startsWith('x:') && !v.startsWith('l:')) return void setModel(chatId, v)
     const st = useStore.getState()
     const draft = st.chats[chatId]?.draft ?? ''
+    if (v.startsWith('l:') || (local && v.startsWith('x:'))) {
+      // Claude <-> local: both are general chats; the empty chat is replaced by a new one on the other engine.
+      setDraft(chatId, '')
+      if (v.startsWith('l:')) await st.newGeneralChat({ engine: 'local', model: v.slice(2) })
+      else {
+        await st.newGeneralChat()
+        const nid = useStore.getState().activeChatId
+        if (nid && v.slice(2) !== 'default') void useStore.getState().setModel(nid, v.slice(2))
+      }
+      const id = useStore.getState().activeChatId
+      if (id && draft) setDraft(id, draft)
+      return
+    }
     const other = codex ? 'claude' : 'codex'
     setDraft(chatId, '')
     await newChat({
@@ -519,7 +550,7 @@ export default function Composer({ chatId }: { chatId: string }) {
       }}
     >
       {codex && <AgentsMdCard chatId={chatId} />}
-      {!general && !codex && <TasksStrip chatId={chatId} />}
+      {!general && !nonClaude && <TasksStrip chatId={chatId} />}
       {chat.queue.length > 0 && (
         <div className="queue">
           {chat.queue.map((q) => (
@@ -611,7 +642,7 @@ export default function Composer({ chatId }: { chatId: string }) {
         <textarea
           ref={ta}
           value={draft}
-          placeholder={busy ? `${codex ? 'Codex' : 'Claude'} is working — Enter queues, ${modLabel('Ctrl+Enter')} sends now, Esc stops` : codex ? 'Message Codex… (Enter to send, paste or drop images)' : general ? 'Message Claude…' : isPhone ? 'Message Claude… (/ for commands, @ for files and agents)' : 'Message Claude… (Enter to send, / for commands, @ for files and agents, paste or drop images)'}
+          placeholder={busy ? `${codex ? 'Codex' : local ? 'The model' : 'Claude'} is working — Enter queues, ${modLabel('Ctrl+Enter')} sends now, Esc stops` : codex ? 'Message Codex… (Enter to send, paste or drop images)' : local ? 'Message the local model… (Enter to send, paste or drop images)' : general ? 'Message Claude…' : isPhone ? 'Message Claude… (/ for commands, @ for files and agents)' : 'Message Claude… (Enter to send, / for commands, @ for files and agents, paste or drop images)'}
           onChange={(e) => {
             setDraft(chatId, e.target.value)
             setCaret(e.target.selectionStart)
@@ -626,7 +657,7 @@ export default function Composer({ chatId }: { chatId: string }) {
             void addFiles(files)
           }}
           onKeyDown={(e) => {
-            if (e.key === 'b' && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && busy && !codex) {
+            if (e.key === 'b' && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && busy && !nonClaude) {
               e.preventDefault()
               void window.desktop.backgroundTasks(chatId)
               return
@@ -673,7 +704,7 @@ export default function Composer({ chatId }: { chatId: string }) {
                 }
               }
             }
-            if (e.code === 'KeyM' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !pickerOpen && !general && !codex) {
+            if (e.code === 'KeyM' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !pickerOpen && !general && !nonClaude) {
               e.preventDefault()
               togglePlan()
               return
@@ -707,18 +738,29 @@ export default function Composer({ chatId }: { chatId: string }) {
             title="Model"
             value={currentModel}
             labelOverride={
-              currentModel === 'default' && chat.model
+              local
+                ? currentModel !== 'default'
+                  ? currentModel
+                  : (chat.model ?? 'Local model')
+                : currentModel === 'default' && chat.model
                 ? (codex ? models.find((m) => m.value === chat.model)?.displayName : undefined) ?? modelLabel(chat.model)
                 : currentModel !== 'default' && !models.some((m) => m.value === currentModel)
                   ? modelLabel(currentModel) // raw id (e.g. an attached chat's model) with no matching option
                   : undefined
             }
             options={(() => {
-              const own = codex ? 'GPT · Codex' : 'Claude'
-              const sec = (name: string): { section?: string } => (crossEngine ? { section: name } : {})
+              const own = local ? 'Local · LM Studio' : codex ? 'GPT · Codex' : 'Claude'
+              const sec = (name: string): { section?: string } => (crossEngine || crossLocal ? { section: name } : {})
+              const claudeModels = Object.values(useStore.getState().chats).find((c) => isClaude(c.engine) && c.models.length)?.models ?? FALLBACK_MODELS
               return [
-                ...(models.some((m) => m.value === 'default') ? [] : [{ value: 'default', label: 'Default', ...sec(own) }]),
-                ...latestModels(models).map((m) => ({ value: m.value, label: m.displayName, description: m.description, ...sec(own) })),
+                ...(local ? [] : models.some((m) => m.value === 'default') ? [] : [{ value: 'default', label: 'Default', ...sec(own) }]),
+                ...(local ? models : latestModels(models)).map((m) => ({ value: m.value, label: m.displayName, description: m.description, ...sec(own) })),
+                ...(crossLocal && local
+                  ? latestModels(claudeModels)
+                      .filter((m) => m.value !== 'default')
+                      .map((m) => ({ value: `x:${m.value}`, label: m.displayName, description: m.description, section: 'Claude' }))
+                  : []),
+                ...(crossLocal && !local ? localModels.map((m) => ({ value: `l:${m.value}`, label: m.displayName, description: m.description, section: 'Local · LM Studio' })) : []),
                 ...(crossEngine
                   ? latestModels(otherModels)
                       .filter((m) => m.value !== 'default')
@@ -789,7 +831,7 @@ export default function Composer({ chatId }: { chatId: string }) {
               e.target.value = ''
             }}
           />
-          {!isPhone && !codex && (
+          {!isPhone && !nonClaude && (
           <button
             className={`icon-btn${keepWarm ? ' on warm' : ''}${cold ? ' cold' : ''}`}
             disabled={!chat?.sessionId}
@@ -805,7 +847,7 @@ export default function Composer({ chatId }: { chatId: string }) {
             {cold ? <Snowflake size={16} /> : <Flame size={16} />}
           </button>
           )}
-          {!general && !isPhone && !codex && (
+          {!general && !isPhone && !nonClaude && (
             <button
               className={`icon-btn remote-btn${remoteWanted ? ' on' : ''}${remote?.state === 'on' ? ' connected' : ''}${remote?.state === 'error' ? ' error' : ''}${remote?.state === 'connecting' ? ' connecting' : ''}`}
               disabled={!chat?.sessionId}
@@ -838,7 +880,7 @@ export default function Composer({ chatId }: { chatId: string }) {
               <Eraser size={16} />
             </button>
           )}
-          {!isPhone && !codex && !!chat.sessionId && draft.trim().length > 0 && chat.attachments.length === 0 && !draft.trim().startsWith('/') && (
+          {!isPhone && !nonClaude && !!chat.sessionId && draft.trim().length > 0 && chat.attachments.length === 0 && !draft.trim().startsWith('/') && (
             <ScheduleButton onPick={(when) => schedule(chatId, draft.trim(), when)} />
           )}
           {busy && hasContent && (

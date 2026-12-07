@@ -1,6 +1,6 @@
 import { ChevronLeft, Minus, Square, X, GitBranch, Folder, MessageCircle, FolderGit2, ArrowUpCircle, ChartColumn } from 'lucide-react'
 import { useStore, isGeneral } from '../store'
-import { projectName, shortPath, worktreeOf, modLabel, isPhone, chatStillWorking } from '../util'
+import { projectName, shortPath, worktreeOf, modLabel, isPhone, chatStillWorking, isClaude } from '../util'
 import { useEffect, useState } from 'react'
 import ContextMeter from './ContextMeter'
 import UsageMeter from './UsageMeter'
@@ -160,7 +160,7 @@ export default function TopBar() {
           )}
         </div>
       )}
-      {chat && !general && chat.engine !== 'codex' && (
+      {chat && !general && isClaude(chat.engine) && (
         <div className="no-drag">
           <McpPopover chat={chat} />
         </div>

@@ -4,7 +4,7 @@ import { Plus, Search, Clock, FolderGit2, FolderPlus, ChevronRight, Pencil, Tras
 import { openFolderInEditor, openTerminalAt } from '../openIn'
 import { useStore, KEEP_WARM_MAX_IDLE_MS, isGeneral, engineFor } from '../store'
 import { EFFORT_LEVELS, type MessageHit, type SessionSummary, type LiveChat, type ModelChoice, type Engine } from '@shared/types'
-import { latestModels, projectName, projectRoot, worktreeOf, relativeTime, shortPath, modelLabel, defaultContextWindow, fmtTokens, fmtElapsed, isMac, isPhone } from '../util'
+import { latestModels, projectName, projectRoot, worktreeOf, relativeTime, shortPath, modelLabel, defaultContextWindow, fmtTokens, fmtElapsed, isMac, isPhone, isClaude } from '../util'
 import type { Subagent } from '../reduce'
 import { useNow } from '../hooks'
 import { useExitList, animateOut, resetOut } from '../useExitList'
@@ -135,6 +135,7 @@ export default function Sidebar() {
   const newChat = useStore((s) => s.newChat)
   const codexOn = useStore((s) => !!s.codexStatus?.installed)
   const newGeneralChat = useStore((s) => s.newGeneralChat)
+  const localOn = useStore((s) => !!s.localStatus?.available && s.localStatus.models.length > 0)
   const generalDir = useStore((s) => s.generalDir)
   const lastMode = useStore((s) => s.lastMode)
   const [groupMenu, setGroupMenu] = useState<{ x: number; y: number; g: Group } | null>(null)
@@ -228,7 +229,7 @@ export default function Sidebar() {
     for (const c of Object.values(chats)) {
       if (!c.sessionId || c.closed || known.has(c.sessionId) || hidden.has(c.sessionId)) continue
       if (q && !`${c.title} ${c.cwd === generalDir ? '' : `${c.cwd} ${projectNames[c.cwd] ?? ''}`} ${c.sessionId}`.toLowerCase().includes(q)) continue
-      const s: SessionSummary = { sessionId: c.sessionId, summary: c.title, lastModified: c.createdAt ?? 0, createdAt: c.createdAt, cwd: c.cwd, ...(c.engine === 'codex' ? { engine: 'codex' as const } : {}) }
+      const s: SessionSummary = { sessionId: c.sessionId, summary: c.title, lastModified: c.createdAt ?? 0, createdAt: c.createdAt, cwd: c.cwd, ...(c.engine === 'codex' || c.engine === 'local' ? { engine: c.engine } : {}) }
       const root = projectRoot(c.cwd)
       let g = c.cwd === generalDir ? general : byCwd.get(root)
       if (!g) {
@@ -1041,7 +1042,7 @@ export default function Sidebar() {
               <XCircle size={14} /> Close chat
             </button>
           )}
-          {!isPhone && menu.s.engine !== 'codex' && (onDisk.has(menu.s.sessionId) || openBySession[menu.s.sessionId]) && (
+          {!isPhone && isClaude(menu.s.engine) && (onDisk.has(menu.s.sessionId) || openBySession[menu.s.sessionId]) && (
             <button
               onClick={() => {
                 const on = !keepWarm.includes(menu.s.sessionId)
@@ -1054,7 +1055,7 @@ export default function Sidebar() {
               {keepWarm.includes(menu.s.sessionId) && <Check size={14} style={{ marginLeft: 'auto' }} />}
             </button>
           )}
-          {!isPhone && menu.s.engine !== 'codex' && !isGeneral(menu.s.cwd) && (onDisk.has(menu.s.sessionId) || openBySession[menu.s.sessionId]) && (
+          {!isPhone && isClaude(menu.s.engine) && !isGeneral(menu.s.cwd) && (onDisk.has(menu.s.sessionId) || openBySession[menu.s.sessionId]) && (
             <button
               onClick={() => {
                 const on = !remoteSessions.includes(menu.s.sessionId)
@@ -1140,9 +1141,16 @@ export default function Sidebar() {
       {groupMenu && (
         <div className="context-menu" style={{ left: Math.min(groupMenu.x, window.innerWidth - 230), top: Math.min(groupMenu.y, window.innerHeight - 220) }} onClick={(e) => e.stopPropagation()}>
           {groupMenu.g.general ? (
+            <>
             <button onClick={() => { quickGeneral(); setGroupMenu(null) }}>
               <MessageSquarePlus size={14} /> New chat
             </button>
+            {localOn && (
+              <button onClick={() => { void newGeneralChat({ engine: 'local' }); requestAnimationFrame(() => focusComposer()); setGroupMenu(null) }}>
+                <MessageSquarePlus size={14} /> New local chat
+              </button>
+            )}
+            </>
           ) : (
             <>
           <button onClick={() => { quickChat(groupMenu.g.cwd); setGroupMenu(null) }}>
@@ -1401,7 +1409,7 @@ function ProjectDefaultsDialog({ cwd, name, onClose }: { cwd: string; name: stri
   useEffect(() => {
     let alive = true
     // Open chats already know the list; use it unless main answers with one (it may be missing after a renderer-only reload).
-    const known = Object.values(useStore.getState().chats).find((c) => c.engine !== 'codex' && c.models.length)?.models
+    const known = Object.values(useStore.getState().chats).find((c) => isClaude(c.engine) && c.models.length)?.models
     if (known) setClaudeModels(known)
     void window.desktop
       .listAllModels()
@@ -1620,6 +1628,7 @@ function SessionRow({
       <div className="row-line">
         {dot !== 'idle' ? <span className={`dot ${dot}`} title={DOT_TITLE[dot]} /> : <span className="dot slot" />}
         <span className="row-title">{title}</span>
+        {s.engine === 'local' && <span className="engine-chip" title="Runs on a local model">local</span>}
         {archived && compact && <Archive size={11} className="row-archived" aria-label="Archived" />}
         {!busy && <span className="row-time" title="Last response finished">{relativeTime(lastAt)}</span>}
       </div>

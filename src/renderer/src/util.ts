@@ -1,9 +1,13 @@
-import type { UsagePace } from '../../shared/types'
+import type { Engine, UsagePace } from '../../shared/types'
 import { ACTIVE_HOURS, activeHours, dayStartMs } from '../../shared/usageDay'
 export const isWin = typeof window !== 'undefined' && window.desktop?.platform === 'win32'
 /** True in the phone web UI (window.desktop is the WebSocket shim). */
 export const isPhone = typeof window !== 'undefined' && window.desktop?.client === 'mobile'
 export const isMac = typeof window !== 'undefined' && window.desktop?.platform === 'darwin'
+
+/** Claude Code backend (absent engine = Claude). Everything Claude-only (keep-warm, Remote Control, MCP, @ and / pickers, plan mode,
+ *  tasks, rewind, accounts, handoff, per-turn cost) is gated on this; Codex and local chats behave alike there. */
+export const isClaude = (engine?: Engine): boolean => !engine || engine === 'claude'
 
 /** 'Ctrl+Shift+G' -> '⌘⇧G' on macOS, unchanged elsewhere. */
 export function modLabel(s: string): string {

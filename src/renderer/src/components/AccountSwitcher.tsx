@@ -1,6 +1,6 @@
 import { UserRound } from 'lucide-react'
 import { useStore } from '../store'
-import { isPhone } from '../util'
+import { isPhone, isClaude } from '../util'
 import { accountDetail, accountLabel, usageSummary, USAGE_STALE_MS } from '../accounts'
 import Dropdown from './Dropdown'
 
@@ -11,7 +11,7 @@ export default function AccountSwitcher() {
   const accounts = useStore((s) => s.accounts)
   const chatAccount = useStore((s) => {
     const c = s.activeChatId ? s.chats[s.activeChatId] : undefined
-    return c && c.engine !== 'codex' ? c.account : undefined
+    return c && isClaude(c.engine) ? c.account : undefined
   })
   const usage = useStore((s) => s.accountUsage)
   if (isPhone || accounts.accounts.length < 2) return null

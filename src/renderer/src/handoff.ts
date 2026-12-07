@@ -19,7 +19,7 @@ function shortInput(input: Record<string, unknown>): string {
 
 /** Condensed transcript of a chat (user/assistant text, one line per tool call, no results) to start the same work in the other engine. */
 export function handoffText(c: Chat): string {
-  const from = c.engine === 'codex' ? 'Codex' : 'Claude'
+  const from = c.engine === 'codex' ? 'Codex' : c.engine === 'local' ? 'a local model' : 'Claude'
   const head = `Continuing work started in ${from} (session ${c.sessionId ?? c.chatId}). Condensed transcript follows; the files on disk are already in their current state.`
   const tail = 'Continue from where this left off.'
   const parts: string[] = []

@@ -21,6 +21,7 @@ import { accountEnv, activeAccount, ensureAccountDir, resolveAccount } from './a
 import type { Runner } from './runnerTypes'
 import type { CodexServer } from './codex/appServer'
 import { CodexRunner } from './codex/runner'
+import { LocalRunner } from './local/runner'
 import type { StartChatOptions, LiveChat, AttachResult, PermissionRequest, PermissionResponse, PermissionMode, ModelChoice, EffortLevel, SlashCommandInfo, AgentChoice, UserContent, McpServerInfo, McpAuthResult, RewindFilesResult } from '../shared/types'
 
 /** Minimal push-based async iterable used as the streaming prompt. */
@@ -727,7 +728,12 @@ export class RunnerRegistry {
       this.changed()
       return gen
     }
-    const r: Runner = opts.engine === 'codex' ? new CodexRunner(opts, this.codex, this.emit, this.log, gen, this.changed) : new ChatRunner(opts, this.emit, this.log, gen, this.changed)
+    const r: Runner =
+      opts.engine === 'codex'
+        ? new CodexRunner(opts, this.codex, this.emit, this.log, gen, this.changed)
+        : opts.engine === 'local'
+          ? new LocalRunner(opts, this.emit, this.log, gen, this.changed)
+          : new ChatRunner(opts, this.emit, this.log, gen, this.changed)
     for (const h of inherited ?? []) r.holders.add(h)
     r.holders.add(client)
     this.runners.set(opts.chatId, r)

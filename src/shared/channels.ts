@@ -50,6 +50,7 @@ export const INVOKES = {
   codexUsage: 'codex:usage',
   codexModels: 'codex:models',
   codexHasAgentsMd: 'codex:hasAgentsMd',
+  localStatus: 'local:status',
   gitChanges: 'git:changes',
   notify: 'app:notify',
   pickFolder: 'dialog:pickFolder',

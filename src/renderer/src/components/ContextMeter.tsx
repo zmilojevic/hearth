@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Minimize2 } from 'lucide-react'
 import { useStore, type Chat } from '../store'
-import { defaultContextWindow, fmtTokens } from '../util'
+import { defaultContextWindow, fmtTokens, isClaude } from '../util'
 
 function short(n: number): string {
   return fmtTokens(n).replace(/\.0([kM])$/, '$1')
@@ -153,7 +153,7 @@ export default function ContextMeter({ chat }: { chat: Chat }) {
               Auto-compacts at about {short(threshold)} ({Math.round(thresholdPct ?? 0)}%)
             </div>
           )}
-          {chat.engine !== 'codex' && <div className="ctx-pop-actions">
+          {isClaude(chat.engine) && <div className="ctx-pop-actions">
             <button className="btn small-btn" onClick={compact} disabled={chat.closed || compacting || chat.status === 'starting'} title="Send /compact">
               <Minimize2 size={13} /> Compact
             </button>

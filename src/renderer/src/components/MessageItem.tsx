@@ -5,6 +5,7 @@ import type { PermissionRequest } from '@shared/types'
 import Markdown from './Markdown'
 import ToolCard from './ToolCard'
 import ImageThumb from './ImageThumb'
+import { isClaude } from '../util'
 import { dataUrl } from '../images'
 import { useStore } from '../store'
 import RewindDialog from './RewindDialog'
@@ -80,7 +81,7 @@ function UserMessage({ chatId, message, readOnly }: { chatId: string; message: C
   // Claude chats only (Codex has no checkpoints to fork at), not while a turn runs.
   const canEdit = useStore((s) => {
     const c = s.chats[chatId]
-    return !!c && c.engine !== 'codex' && !!c.sessionId && c.status !== 'running' && c.status !== 'compacting'
+    return !!c && isClaude(c.engine) && !!c.sessionId && c.status !== 'running' && c.status !== 'compacting'
   })
   const images = message.blocks.filter((b) => b.kind === 'image')
   return (

@@ -12,8 +12,8 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string; hint: str
   { value: 'bypassPermissions', label: 'Bypass permissions', hint: 'Everything runs without asking' },
 ]
 
-/** Which backend runs a chat. Codex = `codex app-server` (see docs/codex.md); absent = claude. */
-export type Engine = 'claude' | 'codex'
+/** Which backend runs a chat. Codex = `codex app-server` (see docs/codex.md); local = LM Studio's OpenAI-compatible API (docs/local.md); absent = claude. */
+export type Engine = 'claude' | 'codex' | 'local'
 
 /** Codex permission presets: `config` = leave approval/sandbox to ~/.codex/config.toml and the project's .codex/config.toml. */
 export type CodexMode = 'config' | 'read-only' | 'auto' | 'full-access'
@@ -45,7 +45,7 @@ export interface SessionSummary {
   gitBranch?: string
   cwd?: string
   createdAt?: number
-  /** 'codex' for Codex threads (sessionId = thread id); absent = Claude. */
+  /** 'codex' for Codex threads (sessionId = thread id), 'local' for local-LLM chats; absent = Claude. */
   engine?: Engine
   /** Archived Codex thread (listed only for the sidebar's "Show archived"). */
   archived?: boolean
@@ -217,6 +217,13 @@ export interface ModelChoice {
   description?: string
   supportsEffort?: boolean
   efforts?: string[]
+}
+
+/** `local:status`: the local OpenAI-compatible server (LM Studio) and the chat models it offers. */
+export interface LocalStatus {
+  available: boolean
+  url: string
+  models: { id: string; loaded: boolean; vision: boolean; contextLength?: number }[]
 }
 
 export interface CodexStatus {
@@ -474,6 +481,8 @@ export interface DesktopApi {
   /** Whether AGENTS.md exists in cwd or in the git root containing it. */
   codexHasAgentsMd(cwd: string): Promise<boolean>
   onCodexUsage(cb: (u: PlanUsage) => void): () => void
+  // ---- Local engine (docs/local.md)
+  localStatus(): Promise<LocalStatus>
   /** Uncommitted changes (diff against HEAD plus untracked files) of the repo containing cwd. */
   gitChanges(cwd: string): Promise<GitChanges>
   notify(n: NotifyRequest): Promise<boolean>
