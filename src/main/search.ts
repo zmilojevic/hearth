@@ -3,7 +3,7 @@ import { readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { createInterface } from 'node:readline'
-import type { MessageHit } from '../shared/types'
+import type { CommandUsage, MessageHit } from '../shared/types'
 
 /** Full-text search over the user/assistant text of every Claude transcript (top level of ~/.claude/projects/*; no subagents, no Codex). */
 
@@ -19,6 +19,8 @@ interface FileIndex {
   offset: number
   cwd: string
   entries: Entry[]
+  /** Slash commands / skills the user invoked (`<command-name>` lines). */
+  cmds: { name: string; uuid: string; ts: number }[]
 }
 
 const index = new Map<string, FileIndex>()
@@ -45,6 +47,15 @@ function parseLine(line: string, f: FileIndex): void {
   }
   if (o?.type !== 'user' && o?.type !== 'assistant') return
   if (!f.cwd && typeof o.cwd === 'string') f.cwd = o.cwd
+  if (o.type === 'user' && !o.isSidechain && typeof o.uuid === 'string') {
+    const cc = o.message?.content
+    const rawCmd = typeof cc === 'string' ? cc : Array.isArray(cc) ? cc.filter((b: any) => b?.type === 'text' && typeof b.text === 'string').map((b: any) => b.text).join('\n') : ''
+    const m = rawCmd.includes('<command-name>') ? /<command-name>\/?([^<\s]+)<\/command-name>/.exec(rawCmd) : null
+    if (m) {
+      const cts = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : NaN
+      f.cmds.push({ name: m[1], uuid: o.uuid, ts: isNaN(cts) ? 0 : cts })
+    }
+  }
   if (o.isMeta || o.isSidechain || o.isCompactSummary || typeof o.uuid !== 'string') return
   const c = o.message?.content
   let raw = ''
@@ -62,16 +73,19 @@ async function readFrom(path: string, f: FileIndex, size: number): Promise<numbe
   let end = f.offset
   let lastLen = 0
   let before = f.entries.length
+  let beforeCmds = f.cmds.length
   for await (const line of rl) {
     lastLen = Buffer.byteLength(line, 'utf8') + 1
     end += lastLen
     before = f.entries.length
+    beforeCmds = f.cmds.length
     parseLine(line, f)
   }
   // Without a trailing newline the last line may still be growing: leave it for the next scan.
   if (end > size) {
     // the unterminated last line was parsed already; drop what it added so the re-read does not duplicate it
     f.entries.length = before
+    f.cmds.length = beforeCmds
     return end - lastLen
   }
   return end
@@ -99,7 +113,7 @@ async function refresh(): Promise<void> {
       const st = await stat(path)
       let f = index.get(path)
       if (f && f.size === st.size && f.mtimeMs === st.mtimeMs) continue
-      if (!f || st.size < f.size) f = { size: 0, mtimeMs: 0, offset: 0, cwd: '', entries: [] }
+      if (!f || st.size < f.size) f = { size: 0, mtimeMs: 0, offset: 0, cwd: '', entries: [], cmds: [] }
       const end = await readFrom(path, f, st.size)
       f.offset = Math.max(0, Math.min(end, st.size))
       f.size = st.size
@@ -109,6 +123,15 @@ async function refresh(): Promise<void> {
       /* unreadable or vanished */
     }
   }
+}
+
+async function ensureFresh(): Promise<void> {
+  if (!inflight) {
+    inflight = refresh().finally(() => {
+      inflight = null
+    })
+  }
+  await inflight
 }
 
 function snippetAround(text: string, at: number, len: number): string {
@@ -123,12 +146,7 @@ export async function searchTranscripts(query: string, limit = 50): Promise<Mess
   const q = query.trim().toLowerCase()
   if (!q) return []
   try {
-    if (!inflight) {
-      inflight = refresh().finally(() => {
-        inflight = null
-      })
-    }
-    await inflight
+    await ensureFresh()
     const hits: MessageHit[] = []
     for (const [path, f] of index) {
       let best: { e: Entry; at: number } | null = null
@@ -145,6 +163,34 @@ export async function searchTranscripts(query: string, limit = 50): Promise<Mess
     }
     hits.sort((a, b) => b.timestamp - a.timestamp)
     return hits.slice(0, Math.max(1, limit))
+  } catch {
+    return []
+  }
+}
+
+const HALF_LIFE_DAYS = 30
+
+/** How often the user invoked each slash command / skill, per cwd, with a recency-weighted score. Never throws. */
+export async function commandUsage(): Promise<CommandUsage[]> {
+  try {
+    await ensureFresh()
+    const now = Date.now()
+    const seen = new Set<string>() // forks copy lines
+    const acc = new Map<string, CommandUsage>()
+    for (const f of index.values()) {
+      if (!f.cwd) continue
+      for (const c of f.cmds) {
+        if (seen.has(c.uuid)) continue
+        seen.add(c.uuid)
+        const key = c.name + '\0' + f.cwd
+        let u = acc.get(key)
+        if (!u) acc.set(key, (u = { name: c.name, cwd: f.cwd, count: 0, weight: 0, lastAt: 0 }))
+        u.count++
+        u.weight += 0.5 ** (Math.max(0, now - c.ts) / 86_400_000 / HALF_LIFE_DAYS)
+        u.lastAt = Math.max(u.lastAt, c.ts)
+      }
+    }
+    return [...acc.values()]
   } catch {
     return []
   }

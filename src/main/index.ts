@@ -19,7 +19,7 @@ import { UsageService } from './usage'
 import { usageHistory } from './usageHistory'
 import { noteAssistant } from './usageAccounts'
 import { observe as observePace, usagePace } from './usagePace'
-import { searchTranscripts } from './search'
+import { searchTranscripts, commandUsage } from './search'
 import { gitChanges, createWorktree, removeWorktree, gitSetStaged, gitDiscardFile, gitDiscardHunk } from './git'
 import { launchTools, openInEditor, openTerminal } from './launch'
 import { RemoteManager } from './remote'
@@ -181,6 +181,7 @@ handle('subagent:transcript', async (_ctx, cwd: string, sessionId: string, toolU
   return readSubagentTranscript(cwd, sessionId, toolUseId, sinceMtime)
 })
 
+handle('commands:usage', () => commandUsage())
 handle('sessions:search', (_ctx, query: string, limit?: number) => searchTranscripts(String(query ?? ''), limit))
 
 handle('sessions:meta', async (_ctx, items: { sessionId: string; cwd: string; engine?: Engine }[]) => {

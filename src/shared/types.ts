@@ -51,6 +51,16 @@ export interface SessionSummary {
   archived?: boolean
 }
 
+/** Usage of one slash command / skill in one folder (`commands:usage`), from the transcripts. */
+export interface CommandUsage {
+  name: string
+  cwd: string
+  count: number
+  /** Sum over invocations of 0.5^(ageDays/30). */
+  weight: number
+  lastAt: number
+}
+
 /** One full-text hit (`sessions:search`): the newest matching message of a session. */
 export interface MessageHit {
   sessionId: string
@@ -417,6 +427,8 @@ export interface DesktopApi {
   /** Resolves with the new runner's generation; events of older runners carry smaller ones. */
   /** Case-insensitive full-text search over user/assistant text of Claude transcripts (Codex threads are not searched). */
   searchSessions(query: string, limit?: number): Promise<MessageHit[]>
+  /** How often each slash command / skill was invoked per folder (recency weighted). */
+  commandUsage(): Promise<CommandUsage[]>
   startChat(opts: StartChatOptions): Promise<StartChatResult>
   send(chatId: string, content: UserContent, uuid: string): Promise<void>
   respond(chatId: string, requestId: string, response: PermissionResponse): Promise<void>

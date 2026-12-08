@@ -12,6 +12,7 @@ export const INVOKES = {
   renameSession: 'sessions:rename',
   unarchiveSession: 'sessions:unarchive',
   searchSessions: 'sessions:search',
+  commandUsage: 'commands:usage',
   deleteSession: 'sessions:delete',
   deleteProject: 'sessions:deleteProject',
   startChat: 'chat:start',

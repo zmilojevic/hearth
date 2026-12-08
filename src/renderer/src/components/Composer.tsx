@@ -6,8 +6,8 @@ import ScheduleButton, { scheduleLabel } from './ScheduleButton'
 import TasksStrip from './TasksStrip'
 import { AgentsMdCard } from './CodexCards'
 import { useStore, isGeneral, codexInstalled } from '../store'
-import { EFFORT_LEVELS, PERMISSION_MODES, CODEX_MODES, type CodexMode, type PermissionMode, type SlashCommandInfo, type AgentChoice, type ModelChoice } from '@shared/types'
-import { latestModels, modelLabel, fmtTokens, modLabel, isPhone, defaultContextWindow, isClaude } from '../util'
+import { EFFORT_LEVELS, PERMISSION_MODES, CODEX_MODES, type CodexMode, type PermissionMode, type SlashCommandInfo, type AgentChoice, type ModelChoice, type CommandUsage } from '@shared/types'
+import { latestModels, modelLabel, fmtTokens, modLabel, isPhone, defaultContextWindow, isClaude, projectRoot } from '../util'
 import { dataUrl, readImages, type ImageAttachment } from '../images'
 
 const FALLBACK_MODELS: { value: string; displayName: string; description?: string }[] = [
@@ -75,9 +75,43 @@ function ColdCacheConfirm({
   )
 }
 
-function rankCommands(all: SlashCommandInfo[], q: string): SlashCommandInfo[] {
+// Slash-command usage (from the transcripts), shared by all composers; refetched at most every 30 s.
+let usageRows: CommandUsage[] = []
+let usageAt = 0
+let usageLoading: Promise<void> | null = null
+const usageBumps = new Map<string, number>()
+
+function loadUsage(): Promise<void> {
+  if (Date.now() - usageAt < 30_000) return Promise.resolve()
+  if (!usageLoading) {
+    usageLoading = window.desktop
+      .commandUsage()
+      .then((rows) => {
+        usageRows = rows
+        usageAt = Date.now()
+        usageBumps.clear()
+      })
+      .catch(() => {})
+      .finally(() => {
+        usageLoading = null
+      })
+  }
+  return usageLoading
+}
+
+/** Name -> score: recency-weighted uses everywhere, plus double for this project, plus optimistic bumps. */
+function usageScores(cwd: string): Map<string, number> {
+  const root = projectRoot(cwd)
+  const m = new Map<string, number>()
+  for (const r of usageRows) m.set(r.name, (m.get(r.name) ?? 0) + r.weight * (projectRoot(r.cwd) === root ? 3 : 1))
+  for (const [n, v] of usageBumps) m.set(n, (m.get(n) ?? 0) + v)
+  return m
+}
+
+function rankCommands(all: SlashCommandInfo[], q: string, usage: Map<string, number>): SlashCommandInfo[] {
   const query = q.toLowerCase()
-  if (!query) return [...all].sort((a, b) => a.name.localeCompare(b.name))
+  const used = (c: SlashCommandInfo): number => usage.get(c.name) ?? 0
+  if (!query) return [...all].sort((a, b) => used(b) - used(a) || a.name.localeCompare(b.name))
   const score = (c: SlashCommandInfo): number => {
     const n = c.name.toLowerCase()
     if (n === query) return 0
@@ -90,7 +124,7 @@ function rankCommands(all: SlashCommandInfo[], q: string): SlashCommandInfo[] {
   return all
     .map((c) => ({ c, s: score(c) }))
     .filter((x) => x.s >= 0)
-    .sort((a, b) => a.s - b.s || a.c.name.localeCompare(b.c.name))
+    .sort((a, b) => a.s - b.s || used(b.c) - used(a.c) || a.c.name.localeCompare(b.c.name))
     .map((x) => x.c)
 }
 
@@ -227,7 +261,21 @@ export default function Composer({ chatId }: { chatId: string }) {
     return list.filter((c) => (seen.has(c.name) ? false : (seen.add(c.name), true)))
   }, [chat?.commands, chat?.slashCommands])
 
-  const matches = useMemo(() => (slashQuery == null ? [] : rankCommands(allCommands, slashQuery)), [allCommands, slashQuery])
+  const [usageVer, setUsageVer] = useState(0)
+  const slashActive = slashQuery != null
+  useEffect(() => {
+    if (!slashActive) return
+    let live = true
+    void loadUsage().then(() => live && setUsageVer((v) => v + 1))
+    return () => {
+      live = false
+    }
+  }, [slashActive])
+  const chatCwd = chat?.cwd ?? ''
+  const matches = useMemo(
+    () => (slashQuery == null ? [] : rankCommands(allCommands, slashQuery, usageScores(chatCwd))),
+    [allCommands, slashQuery, chatCwd, usageVer]
+  )
   const slashOpen = slashQuery != null && !dismissed && matches.length > 0
 
   // @ mentions (agents and files): the token ending at the caret, e.g. "fix this @exp" or `@"my dir/`.
@@ -369,6 +417,8 @@ export default function Composer({ chatId }: { chatId: string }) {
     }
     histIdx.current = -1
     setResendPayload(null)
+    const cmd = /^\/([^\s/]+)/.exec(text)
+    if (cmd) usageBumps.set(cmd[1], (usageBumps.get(cmd[1]) ?? 0) + 1)
     if (text === '/clear') {
       setDraft(chatId, '')
       void clearChat(chatId)
