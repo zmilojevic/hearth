@@ -7,8 +7,8 @@ import { isPhone } from '../util'
 export const AGENTS_MD_PROMPT =
   'Explore this repository and create an AGENTS.md at its root for future coding agents: project purpose, layout, how to build/run/test, code style and conventions, and anything non-obvious. Keep it concise. Do not read or copy CLAUDE.md or anything under .claude/.'
 
-/** "Log in to Codex" card (chat pane) while `codex:status` says logged out. */
-export function CodexLoginCard() {
+/** "Log in to Codex" card (chat pane) while `codex:status` says logged out; logs in `account` (the chat's, default the active one). */
+export function CodexLoginCard({ account }: { account?: string }) {
   const loggedOut = useStore((s) => s.codexStatus?.loggedIn === false)
   if (!loggedOut) return null
   return (
@@ -16,7 +16,7 @@ export function CodexLoginCard() {
       <AlertTriangle size={14} />
       <span>Codex isn't logged in, or the login expired.{isPhone ? ' Log in on the desktop.' : ''}</span>
       {!isPhone && (
-        <button className="btn" onClick={() => useStore.getState().openLogin('codex')}>
+        <button className="btn" onClick={() => useStore.getState().openLogin('codex', account)}>
           Log in to Codex
         </button>
       )}

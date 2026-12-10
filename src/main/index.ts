@@ -6,8 +6,9 @@ import { readdir, rmdir } from 'node:fs/promises'
 import { watch } from 'chokidar'
 import { listSessions, getSessionMessages, renameSession, deleteSession } from '@anthropic-ai/claude-agent-sdk'
 import { RunnerRegistry, listAllModels } from './agent'
-import { CodexServer, codexBinary } from './codex/appServer'
-import { CodexAccountService, hasAgentsMd } from './codex/account'
+import { codexBinary } from './codex/appServer'
+import { hasAgentsMd } from './codex/account'
+import { CodexPool, activeCodexAccount, addCodexAccount, codexAccountEnv, ensureCodexAccountDir, listCodexAccounts, onCodexAccountsChanged, removeCodexAccount, resolveCodexAccount, setActiveCodexAccount, updateCodexAccountInfo, DEFAULT_CODEX_ACCOUNT } from './codex/accounts'
 import { localStatus } from './local/server'
 import { setLocalDir, listLocalSessions, localMessages, localSessionMeta, localRename, localDelete, isLocalId } from './local/sessions'
 import { listCodexSessions, codexMessages, codexSessionMeta, codexRename, codexDelete, codexUnarchive, isCodexId, invalidateCodexList } from './codex/sessions'
@@ -37,7 +38,7 @@ import { resourceFile } from './resources'
 import { migrateLegacyData } from './migrate'
 import { loadLoginShellEnv } from './shellEnv'
 import type { WorkflowSaveRequest } from '../shared/workflow'
-import type { StartChatOptions, StartChatResult, PermissionResponse, PermissionMode, CodexMode, Engine, SessionMeta, UserContent, NotifyRequest, Theme, RemoteEnableInfo } from '../shared/types'
+import type { StartChatOptions, StartChatResult, PermissionResponse, PermissionMode, CodexMode, Engine, SessionMeta, UserContent, NotifyRequest, Theme, RemoteEnableInfo, PlanUsage } from '../shared/types'
 
 // Keep the profile in <appData>/hearth (see migrate.ts for the move from agent-command-center): the packaged productName ("Hearth") must not
 // move it (on Linux this is the same path as before). An explicit --user-data-dir (test copies) wins.
@@ -81,8 +82,8 @@ const log = (s: string): void => {
 // General chats run in this folder; it must exist before any runner starts.
 mkdirSync(CHATS_DIR, { recursive: true })
 setLocalDir(() => join(app.getPath('userData'), 'local-chats'))
-const codexServer = new CodexServer((s) => log(s), app.getVersion())
-const codexAccount = new CodexAccountService(codexServer, log, (u) => emit('codex:usageChanged', u))
+// Codex: one server per account (default = shared daemon, extras = private stdio with their own CODEX_HOME); sessions state is shared, so the default server lists/reads/renames.
+const codexPool: CodexPool = new CodexPool((s) => log(s), app.getVersion(), (id, u) => noteCodexUsage(id, u))
 // Live rate_limit_events of every Claude runner feed the usage cache of that runner's account.
 const runnerEmit = (channel: string, payload: unknown): void => {
   emit(channel, payload)
@@ -98,7 +99,7 @@ const runnerEmit = (channel: string, payload: unknown): void => {
   const r = runners.getClaude(p.chatId)
   if (r) usageService?.noteRateLimit(r.account, p.message)
 }
-const runners = new RunnerRegistry(runnerEmit, log, codexServer)
+const runners = new RunnerRegistry(runnerEmit, log, codexPool)
 const remote = new RemoteManager(runners, emit, log)
 const ptys = new PtyManager(emit)
 mobileServer = new MobileServer(emit, log)
@@ -164,7 +165,7 @@ const isLocal = (sessionId: string, engine?: Engine): boolean => engine === 'loc
 
 handle('sessions:list', async (_ctx) => {
   // Codex failures never break the Claude list (listCodexSessions never throws).
-  const codexRows = listCodexSessions(codexServer, log)
+  const codexRows = listCodexSessions(codexPool.shared, log)
   const all = await listSessions({ limit: 2000 })
   // The SDK omits cwd when the first user line is huge (pasted image); read it from the transcript instead.
   const filled = await Promise.all(all.map(async (s) => (s.cwd ? s : { ...s, cwd: (await sessionCwd(s.sessionId)) ?? undefined })))
@@ -173,7 +174,7 @@ handle('sessions:list', async (_ctx) => {
 
 handle('sessions:messages', async (_ctx, sessionId: string, cwd?: string, engine?: Engine) => {
   if (isLocal(sessionId, engine)) return localMessages(sessionId)
-  if (isCodex(sessionId, engine)) return codexMessages(codexServer, sessionId)
+  if (isCodex(sessionId, engine)) return codexMessages(codexPool.shared, sessionId)
   return getSessionMessages(sessionId, { dir: cwd })
 })
 
@@ -186,7 +187,7 @@ handle('sessions:search', (_ctx, query: string, limit?: number) => searchTranscr
 
 handle('sessions:meta', async (_ctx, items: { sessionId: string; cwd: string; engine?: Engine }[]) => {
   const out = await Promise.all(
-    items.map((i): Promise<SessionMeta | null> => (isLocal(i.sessionId, i.engine) ? Promise.resolve(localSessionMeta(i.sessionId)) : isCodex(i.sessionId, i.engine) ? codexSessionMeta(codexServer, i.sessionId) : readSessionMeta(i.sessionId, i.cwd).catch(() => null))),
+    items.map((i): Promise<SessionMeta | null> => (isLocal(i.sessionId, i.engine) ? Promise.resolve(localSessionMeta(i.sessionId)) : isCodex(i.sessionId, i.engine) ? codexSessionMeta(codexPool.shared, i.sessionId) : readSessionMeta(i.sessionId, i.cwd).catch(() => null))),
   )
   return out.filter(Boolean)
 })
@@ -196,18 +197,18 @@ handle('sessions:rename', async (_ctx, sessionId: string, title: string, cwd?: s
     localRename(sessionId, title)
     return
   }
-  if (isCodex(sessionId, engine)) return codexRename(codexServer, sessionId, title)
+  if (isCodex(sessionId, engine)) return codexRename(codexPool.shared, sessionId, title)
   await renameSession(sessionId, title, { dir: cwd })
 })
 
 handle('sessions:unarchive', async (_ctx, sessionId: string) => {
-  await codexUnarchive(codexServer, sessionId)
+  await codexUnarchive(codexPool.shared, sessionId)
   emit('sessions:changed', null)
 })
 
 handle('sessions:delete', async (_ctx, sessionId: string, cwd?: string, engine?: Engine) => {
   if (isLocal(sessionId, engine)) return localDelete(sessionId)
-  if (isCodex(sessionId, engine)) return codexDelete(codexServer, sessionId)
+  if (isCodex(sessionId, engine)) return codexDelete(codexPool.shared, sessionId)
   await deleteSession(sessionId, { dir: cwd })
 })
 
@@ -217,7 +218,7 @@ handle('sessions:deleteProject', async (_ctx, cwd: string, sessionIds: string[])
   for (const id of sessionIds) {
     try {
       if (isLocalId(id)) localDelete(id)
-      else if (isCodexId(id)) await codexDelete(codexServer, id)
+      else if (isCodexId(id)) await codexDelete(codexPool.shared, id)
       else await deleteSession(id, { dir: cwd })
     } catch (err) {
       log(`deleteProject: ${id}: ${String(err)}`)
@@ -237,7 +238,7 @@ handle('sessions:deleteProject', async (_ctx, cwd: string, sessionIds: string[])
 
 handle('chat:start', (ctx, opts: StartChatOptions): StartChatResult => {
   const gen = runners.start(opts, ctx.client)
-  return { gen, account: runners.getClaude(opts.chatId)?.account }
+  return { gen, account: runners.accountOf(opts.chatId) }
 })
 handle('chat:attach', (ctx, chatId: string) => runners.attach(chatId, ctx.client))
 handle('chat:live', () => runners.list())
@@ -427,14 +428,46 @@ onAccountsChanged(() => {
   usageService?.activeChanged()
 })
 // ---- IPC: Codex engine (docs/codex.md)
-handle('codex:status', () => codexAccount.status())
-handle('codex:login', () => {
+handle('codexAccounts:list', () => listCodexAccounts())
+handle('codexAccounts:setActive', (_ctx, id: string) => setActiveCodexAccount(id))
+handle('codexAccounts:add', () => ({ id: addCodexAccount() }))
+handle('codexAccounts:remove', async (_ctx, id: string) => {
+  codexPool.stop(id)
+  await removeCodexAccount(id)
+  scheduleCodexUsageAll()
+})
+onCodexAccountsChanged(() => emit('codexAccounts:changed', listCodexAccounts()))
+// Switching the active Codex account moves the meter to that account's cached value (null = nothing yet) and refreshes it.
+let lastCodexActive = activeCodexAccount()
+onCodexAccountsChanged(() => {
+  if (activeCodexAccount() === lastCodexActive) return
+  lastCodexActive = activeCodexAccount()
+  emit('codex:usageChanged', codexPool.service(lastCodexActive).cached())
+  void refreshCodexUsageFor(lastCodexActive).catch(() => {})
+})
+handle('codex:status', async (_ctx, account?: string) => {
+  const id = resolveCodexAccount(account)
+  const st = await codexPool.service(id).status()
+  if (st.account) updateCodexAccountInfo(id, { email: st.account.email, plan: st.account.plan })
+  return st
+})
+handle('codex:login', (_ctx, account?: string) => {
   const bin = codexBinary()
   if (!bin) return { error: 'Codex CLI not found' }
-  return { id: ptys.create(homedir(), 80, 12, { command: bin, args: ['login'], kind: 'login' }) }
+  const id = resolveCodexAccount(account)
+  ensureCodexAccountDir(id)
+  const full = codexAccountEnv(id)
+  const env = full?.CODEX_HOME ? { CODEX_HOME: full.CODEX_HOME, ...(full.CODEX_SQLITE_HOME ? { CODEX_SQLITE_HOME: full.CODEX_SQLITE_HOME } : {}) } : undefined
+  return { id: ptys.create(homedir(), 80, 12, { command: bin, args: ['login'], kind: 'login', ...(env ? { env } : {}) }) }
 })
-handle('codex:usage', () => codexAccount.usage())
-handle('codex:models', () => codexAccount.models())
+handle('codex:usage', async (_ctx, account?: string) => {
+  const id = resolveCodexAccount(account)
+  const u = await codexPool.service(id).usage()
+  if (u && !u.error) noteCodexUsage(id, u, false)
+  return u
+})
+handle('codex:usageAll', () => codexUsageAll())
+handle('codex:models', (_ctx, account?: string) => codexPool.service(account).models())
 handle('local:status', () => localStatus(true))
 handle('codex:hasAgentsMd', (_ctx, cwd: string) => hasAgentsMd(cwd))
 handle('auth:login', (_ctx, account?: string) => {
@@ -503,24 +536,60 @@ function watchSessions(): void {
     .on('unlinkDir', ping)
 }
 
-/** Keep the Codex rate limits fresh: on rollout activity (at most every 2 min, trailing call) and hourly. Errors pause it for 10 min. */
+/** Cached Codex usage of every account (null = nothing yet). */
+function codexUsageAll(): Record<string, PlanUsage | null> {
+  const out: Record<string, PlanUsage | null> = {}
+  for (const a of listCodexAccounts().accounts) out[a.id] = codexPool.service(a.id).cached()
+  return out
+}
+let codexUsageAllTimer: NodeJS.Timeout | null = null
+function scheduleCodexUsageAll(): void {
+  if (codexUsageAllTimer) return
+  codexUsageAllTimer = setTimeout(() => {
+    codexUsageAllTimer = null
+    emit('codex:usageAllChanged', codexUsageAll())
+  }, 1000)
+}
+/** A fresh usage value of an account (live update or fetch): the active account's meter and the all-accounts view follow. */
+function noteCodexUsage(id: string, u: PlanUsage, push = true): void {
+  if (push && id === activeCodexAccount()) emit('codex:usageChanged', u)
+  scheduleCodexUsageAll()
+}
+
+/** Keep the Codex rate limits fresh: the active account on rollout activity (at most every 2 min, trailing call) and hourly, the others hourly one at a time. Errors pause an account for 10 min. */
 const CODEX_USAGE_MIN_MS = 2 * 60_000
 const CODEX_USAGE_ERR_BACKOFF_MS = 10 * 60_000
+const CODEX_QUIET_START_MS = 30_000
+const codexStartedAt = Date.now()
 let codexUsageLast = 0
-let codexUsageBlockedUntil = 0
 let codexUsageTimer: NodeJS.Timeout | null = null
-let codexUsageOk = false
+const codexUsageState = new Map<string, { blockedUntil: number; ok: boolean }>()
+async function refreshCodexUsageFor(id: string): Promise<void> {
+  if (!codexBinary()) return
+  const st0 = codexUsageState.get(id) ?? { blockedUntil: 0, ok: false }
+  codexUsageState.set(id, st0)
+  if (Date.now() < st0.blockedUntil) return
+  const service = codexPool.service(id)
+  if (!st0.ok) {
+    const st = await service.status().catch(() => null)
+    if (!st?.installed || !st.loggedIn) return
+    if (st.account) updateCodexAccountInfo(id, { email: st.account.email, plan: st.account.plan })
+  }
+  const u = await service.usage(true)
+  if (!u || u.error) st0.blockedUntil = Date.now() + CODEX_USAGE_ERR_BACKOFF_MS
+  if (u && !u.error) st0.ok = true
+  if (u && u.rows.length) noteCodexUsage(id, u)
+}
 async function refreshCodexUsage(): Promise<void> {
   codexUsageLast = Date.now()
-  if (Date.now() < codexUsageBlockedUntil || !codexBinary()) return
-  if (!codexUsageOk) {
-    const st = await codexAccount.status().catch(() => null)
-    if (!st?.installed || !st.loggedIn) return
+  await refreshCodexUsageFor(activeCodexAccount())
+}
+async function refreshOtherCodexAccounts(): Promise<void> {
+  if (Date.now() - codexStartedAt < CODEX_QUIET_START_MS) return
+  for (const a of listCodexAccounts().accounts) {
+    if (a.id === activeCodexAccount()) continue
+    await refreshCodexUsageFor(a.id).catch(() => {})
   }
-  const u = await codexAccount.usage(true)
-  if (!u || u.error) codexUsageBlockedUntil = Date.now() + CODEX_USAGE_ERR_BACKOFF_MS
-  if (u && !u.error) codexUsageOk = true
-  if (u && u.rows.length) emit('codex:usageChanged', u)
 }
 function scheduleCodexUsage(): void {
   if (codexUsageTimer) return
@@ -531,7 +600,20 @@ function scheduleCodexUsage(): void {
   }, wait)
 }
 function startCodexUsageTimer(): void {
-  setInterval(() => void refreshCodexUsage().catch(() => {}), 60 * 60_000).unref()
+  setInterval(() => {
+    void refreshCodexUsage().catch(() => {})
+    void refreshOtherCodexAccounts()
+  }, 60 * 60_000).unref()
+  // Extra accounts: fill email/plan once, after the quiet start, one at a time.
+  setTimeout(() => {
+    void (async () => {
+      for (const a of listCodexAccounts().accounts) {
+        if (a.id === DEFAULT_CODEX_ACCOUNT) continue
+        const st = await codexPool.service(a.id).status().catch(() => null)
+        if (st?.account) updateCodexAccountInfo(a.id, { email: st.account.email, plan: st.account.plan })
+      }
+    })()
+  }, CODEX_QUIET_START_MS).unref()
 }
 
 /** Codex rollouts: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl. Only changes the sidebar list; never counts as Claude usage activity. */
@@ -614,7 +696,7 @@ app.on('window-all-closed', () => {
   // With a tray the app lives on; without one the old behaviour applies.
   if (tray && !quitting) return
   runners.closeAll()
-  codexServer.stop()
+  codexPool.stopAll()
   ptys.killAll()
   app.quit()
 })
@@ -622,7 +704,7 @@ app.on('before-quit', () => {
   quitting = true
   mobileServer?.stop()
   runners.closeAll()
-  codexServer.stop()
+  codexPool.stopAll()
   ptys.killAll()
 })
 app.on('will-quit', () => ptys.killAll())

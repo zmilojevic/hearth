@@ -171,7 +171,7 @@ export interface StartChatOptions {
   codexMode?: CodexMode
   /** Claude project chats only: appended to the claude_code system prompt (the project note). */
   appendSystemPrompt?: string
-  /** Claude account id (see accounts.ts); defaults to the active account. Running chats keep the one they started with. */
+  /** Claude account id (see accounts.ts), or Codex account id for Codex chats (codex/accounts.ts); defaults to the active account of that engine. Running chats keep the one they started with. */
   account?: string
 }
 
@@ -187,7 +187,7 @@ export interface RewindFilesResult {
 /** What `chat:start` resolves with. */
 export interface StartChatResult {
   gen: number
-  /** The Claude account the runner uses (absent for Codex). */
+  /** The account the runner uses (a Claude account id, or a Codex account id for Codex chats; absent for local chats). */
   account?: string
 }
 
@@ -383,7 +383,7 @@ export interface LiveChat {
   holders: number
   engine?: Engine
   codexMode?: CodexMode
-  /** Claude account the runner was started with. */
+  /** Claude (or Codex, for Codex chats) account the runner was started with. */
   account?: string
 }
 
@@ -484,15 +484,25 @@ export interface DesktopApi {
   accountsRemove(id: string): Promise<void>
   onAccountsChanged(cb: (s: AccountsState) => void): () => void
   // ---- Codex engine (docs/codex.md)
-  codexStatus(): Promise<CodexStatus>
-  /** Starts `codex login` in a hidden pty (same mechanism as authLogin); resolves with its pty id. */
-  codexLogin(): Promise<{ id?: string; error?: string }>
-  /** Codex rate limits (5 h / weekly windows) in the PlanUsage shape; null when unavailable. */
-  codexUsage(): Promise<PlanUsage | null>
-  codexModels(): Promise<ModelChoice[]>
+  codexAccountsList(): Promise<AccountsState>
+  codexAccountsSetActive(id: string): Promise<void>
+  codexAccountsAdd(): Promise<{ id: string }>
+  codexAccountsRemove(id: string): Promise<void>
+  onCodexAccountsChanged(cb: (s: AccountsState) => void): () => void
+  /** Codex login state of an account (default: the active Codex account). */
+  codexStatus(account?: string): Promise<CodexStatus>
+  /** Starts `codex login` for an account (default: the active one) in a hidden pty (same mechanism as authLogin); resolves with its pty id. */
+  codexLogin(account?: string): Promise<{ id?: string; error?: string }>
+  /** Codex rate limits (5 h / weekly windows) in the PlanUsage shape of an account (default: the active one); null when unavailable. */
+  codexUsage(account?: string): Promise<PlanUsage | null>
+  /** Cached Codex usage per account id (null = nothing cached yet). */
+  codexUsageAll(): Promise<Record<string, PlanUsage | null>>
+  onCodexUsageAll(cb: (u: Record<string, PlanUsage | null>) => void): () => void
+  codexModels(account?: string): Promise<ModelChoice[]>
   /** Whether AGENTS.md exists in cwd or in the git root containing it. */
   codexHasAgentsMd(cwd: string): Promise<boolean>
-  onCodexUsage(cb: (u: PlanUsage) => void): () => void
+  /** The active Codex account's usage; `null` = no cached usage yet (e.g. just switched). */
+  onCodexUsage(cb: (u: PlanUsage | null) => void): () => void
   // ---- Local engine (docs/local.md)
   localStatus(): Promise<LocalStatus>
   /** Uncommitted changes (diff against HEAD plus untracked files) of the repo containing cwd. */

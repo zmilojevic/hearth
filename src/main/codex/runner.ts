@@ -64,6 +64,8 @@ export class CodexRunner implements Runner {
   lastActivity = Date.now()
   exited = false
   private closed = false
+  /** Set when the thread was locked elsewhere and this runner continues in a fork of it. */
+  private forkedFrom: string | undefined
   private activeTurnId: string | undefined
   private pending = new Map<string, PendingApproval>()
   private inFlight = new Map<string, number>()
@@ -88,6 +90,8 @@ export class CodexRunner implements Runner {
     private log: (s: string) => void,
     readonly gen: number,
     private onChange: () => void = () => {},
+    /** Codex account whose server runs the thread (see codex/accounts.ts). */
+    readonly account: string = 'default',
   ) {
     this.chatId = opts.chatId
     this.codexMode = opts.codexMode ?? 'full-access'
@@ -116,6 +120,7 @@ export class CodexRunner implements Runner {
       holders: this.holders.size,
       engine: 'codex',
       codexMode: this.codexMode,
+      account: this.account,
     }
   }
 
@@ -152,11 +157,11 @@ export class CodexRunner implements Runner {
       let res: ThreadStartedResponse
       if (o.resume && !o.fork) {
         try {
-          res = await this.server.request('thread/resume', { threadId: o.resume, ...base })
+          res = await this.resumeThread(o.resume, base)
         } catch (e) {
           if (!isCodexArchived(o.resume)) throw e
           await codexUnarchive(this.server, o.resume)
-          res = await this.server.request('thread/resume', { threadId: o.resume, ...base })
+          res = await this.resumeThread(o.resume, base)
         }
       }
       else if (o.resume) res = await this.server.request('thread/fork', { threadId: o.resume, ...base })
@@ -171,13 +176,36 @@ export class CodexRunner implements Runner {
         onExit: (why) => this.onServerExit(why),
       }
       this.server.subscribe(res.thread.id, this.sub)
-      this.forward(initMessage(res.thread.id, res.model, res.cwd ?? o.cwd, res.reasoningEffort))
+      this.forward(initMessage(res.thread.id, res.model, res.cwd ?? o.cwd, res.reasoningEffort, this.forkedFrom))
       this.setStatus('idle')
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e)
       this.fail(error)
       throw e
     }
+  }
+
+  /**
+   * `thread/resume`. A thread another process (or the other account's server) still holds ("already has an active writer") cannot be resumed here,
+   * so the chat continues in a fork of it on the same server; the renderer then hands the old thread's sidebar slot to the fork (`_ccdForkedFrom`).
+   */
+  private async resumeThread(threadId: string, base: Record<string, unknown>): Promise<ThreadStartedResponse> {
+    try {
+      return await this.server.request('thread/resume', { threadId, ...base })
+    } catch (e) {
+      if (!(e instanceof Error) || !/active writer/i.test(e.message)) throw e
+    }
+    const res = await this.server.request<ThreadStartedResponse>('thread/fork', { threadId, ...base })
+    this.forkedFrom = threadId
+    this.log(`codex: thread ${threadId} is locked by another process, continuing in fork ${res.thread.id}`)
+    try {
+      const old = await this.server.request<{ thread: { name?: string | null } }>('thread/read', { threadId, includeTurns: false })
+      const name = old.thread?.name
+      if (name) await this.server.request('thread/name/set', { threadId: res.thread.id, name })
+    } catch {
+      /* the name is a nicety */
+    }
+    return res
   }
 
   private fail(error: string): void {

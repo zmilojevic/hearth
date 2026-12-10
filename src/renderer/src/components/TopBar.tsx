@@ -82,6 +82,7 @@ export default function TopBar() {
   const sessions = useStore((s) => s.sessions)
   const projectNames = useStore((s) => s.projectNames)
   const showCodexUsage = useStore((s) => !!(s.codexStatus?.installed && s.codexStatus.loggedIn && s.codexUsage?.available))
+  const codexInstalled = useStore((s) => !!s.codexStatus?.installed)
   const toggleChanges = useStore((s) => s.toggleChanges)
   const changes = useStore((s) => {
     const c = s.activeChatId ? s.chats[s.activeChatId] : undefined
@@ -128,6 +129,7 @@ export default function TopBar() {
         {historyBtn}
         <AccountSwitcher />
         <UsageMeter label={showCodexUsage} />
+        {codexInstalled && <AccountSwitcher provider="codex" />}
         {showCodexUsage && <UsageMeter codex label />}
       </div>
       <div className="grow" />

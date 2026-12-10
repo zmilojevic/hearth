@@ -138,3 +138,10 @@
 .switch-cost {
   flex-basis: 100%;
 }
+
+/* Codex accounts: small "Log in" button on a row whose login is missing. */
+.account-login {
+  padding: 1px 8px;
+  font-size: 12px;
+  height: 22px;
+}

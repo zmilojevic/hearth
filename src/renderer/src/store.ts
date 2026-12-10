@@ -108,7 +108,7 @@ export interface Chat extends ChatModel {
   engine: Engine
   /** Codex chats only: permission preset (the Claude `requestedMode` is unused for them). */
   codexMode?: CodexMode
-  /** Claude account the chat's runner was started with (see accounts.ts); unknown until the runner answered. */
+  /** Account the chat's runner was started with (Claude account, or Codex account for Codex chats; see accounts.ts); unknown until the runner answered. */
   account?: string
 }
 
@@ -180,7 +180,8 @@ interface State {
   localStatus: LocalStatus | null
   lastLocalModel: string
   checkLocal(): Promise<void>
-  checkCodex(): Promise<void>
+  /** Checks a Codex account's login (default: the active one; `codexStatus`/`codexUsage` follow the active account only). */
+  checkCodex(account?: string): Promise<CodexStatus | null>
   loadCodexModels(): Promise<void>
   /** Per project root: default model/effort for new, resumed and worktree chats ('default' = CLI default, absent = follow last used). */
   projectDefaults: Record<string, ProjectDefaults>
@@ -215,10 +216,10 @@ interface State {
   auth: 'unknown' | 'in' | 'out'
   loginOpen: boolean
   loginProvider: 'claude' | 'codex'
-  /** Claude account the login dialog logs in (undefined = the active one). */
+  /** Account (of `loginProvider`) the login dialog logs in (undefined = the active one). */
   loginAccount?: string
   /** A just-added account whose login has not succeeded yet; removed again when the dialog closes without it. */
-  loginPending: string | null
+  loginPending: { provider: 'claude' | 'codex'; id: string } | null
   /** Claude accounts (accounts.ts); `active` is global, running chats keep the account they started with. */
   accounts: AccountsState
   setActiveAccount(id: string): Promise<void>
@@ -226,6 +227,13 @@ interface State {
   removeAccount(id: string): Promise<void>
   /** Rate-limit offer: make `account` the active one and restart this chat's runner on the same session with it. */
   continueWithAccount(chatId: string, account: string, opts?: { resume?: boolean }): Promise<void>
+  /** Codex accounts (codex/accounts.ts); `active` is global, running Codex chats keep the account they started with. */
+  codexAccounts: AccountsState
+  /** Cached Codex usage per account id, kept current via codex:usageAllChanged. */
+  codexAccountUsage: Record<string, PlanUsage | null>
+  setActiveCodexAccount(id: string): Promise<void>
+  addCodexAccount(): Promise<void>
+  removeCodexAccount(id: string): Promise<void>
   usageHistoryOpen: boolean
   theme: Theme
   diffTint: DiffTint
@@ -569,14 +577,17 @@ export const useStore = create<State>()(
       const st = await window.desktop.localStatus().catch(() => null)
       if (st) set((s) => void (s.localStatus = st))
     },
-    async checkCodex() {
-      const st = await window.desktop.codexStatus().catch(() => null)
-      if (!st) return
+    async checkCodex(account) {
+      const st = await window.desktop.codexStatus(account).catch(() => null)
+      if (!st) return null
+      // `codexStatus` / `codexUsage` describe the active Codex account only.
+      if (account && account !== get().codexAccounts.active) return st
       set((s) => void (s.codexStatus = st))
       if (st.installed && st.loggedIn) {
-        const u = await window.desktop.codexUsage().catch(() => null)
+        const u = await window.desktop.codexUsage(account).catch(() => null)
         if (u) set((s) => void (s.codexUsage = u))
       }
+      return st
     },
     async loadCodexModels() {
       if (get().codexModels.length) return
@@ -649,6 +660,8 @@ export const useStore = create<State>()(
     loginAccount: undefined,
     loginPending: null,
     accounts: { active: 'default', accounts: [{ id: 'default' }] },
+    codexAccounts: { active: 'default', accounts: [{ id: 'default' }] },
+    codexAccountUsage: {},
     usageHistoryOpen: false,
     theme: prefs.get<Theme>('theme', 'system'),
     diffTint: prefs.get<DiffTint>('diffTint', 'row'),
@@ -1367,7 +1380,7 @@ export const useStore = create<State>()(
       if (isPhone) return
       set((s) => {
         s.loginProvider = provider
-        s.loginAccount = provider === 'claude' ? account : undefined
+        s.loginAccount = account
         s.loginOpen = true
       })
     },
@@ -1378,7 +1391,7 @@ export const useStore = create<State>()(
         s.loginOpen = false
         s.loginPending = null
       })
-      if (pending && !ok) void window.desktop.accountsRemove(pending)
+      if (pending && !ok) void (pending.provider === 'codex' ? window.desktop.codexAccountsRemove(pending.id) : window.desktop.accountsRemove(pending.id))
     },
 
     async setActiveAccount(id) {
@@ -1408,9 +1421,46 @@ export const useStore = create<State>()(
       if (isPhone) return
       const { id } = await window.desktop.accountsAdd()
       set((s) => {
-        s.loginPending = id
+        s.loginPending = { provider: 'claude', id }
       })
       get().openLogin('claude', id)
+    },
+
+    async setActiveCodexAccount(id) {
+      if (isPhone || id === get().codexAccounts.active) return
+      await window.desktop.codexAccountsSetActive(id)
+      // Open Codex chats that have not had a turn yet hold a runner on the old account: restart them on the new one.
+      const st = get()
+      for (const [chatId, c] of Object.entries(st.chats)) {
+        if (
+          c.engine === 'codex' &&
+          !c.closed &&
+          c.messages.length === 0 &&
+          c.pending.length === 0 &&
+          c.queue.length === 0 &&
+          c.status !== 'running' &&
+          c.status !== 'compacting' &&
+          c.status !== 'starting' &&
+          c.account &&
+          c.account !== id &&
+          (!c.sessionId || !st.sessions.some((x) => x.sessionId === c.sessionId))
+        )
+          void get().continueWithAccount(chatId, id)
+      }
+    },
+
+    async addCodexAccount() {
+      if (isPhone) return
+      const { id } = await window.desktop.codexAccountsAdd()
+      set((s) => {
+        s.loginPending = { provider: 'codex', id }
+      })
+      get().openLogin('codex', id)
+    },
+
+    async removeCodexAccount(id) {
+      if (isPhone || id === 'default') return
+      await window.desktop.codexAccountsRemove(id)
     },
 
     async removeAccount(id) {
@@ -1420,8 +1470,9 @@ export const useStore = create<State>()(
 
     async continueWithAccount(chatId, account, switchOpts) {
       const before = get().chats[chatId]
-      if (isPhone || !before || !isClaude(before.engine)) return
-      await window.desktop.accountsSetActive(account)
+      if (isPhone || !before || before.engine === 'local') return
+      const codex = before.engine === 'codex'
+      await (codex ? window.desktop.codexAccountsSetActive(account) : window.desktop.accountsSetActive(account))
       set((s) => {
         const c = s.chats[chatId]
         if (!c) return
@@ -1432,7 +1483,7 @@ export const useStore = create<State>()(
         c.rateLimit = undefined // belongs to the old account's runner
         c.pending = []
       })
-      const opts: StartChatOptions = { chatId, cwd: before.cwd, permissionMode: before.requestedMode, account }
+      const opts: StartChatOptions = { chatId, cwd: before.cwd, permissionMode: before.requestedMode, account, ...(codex ? { engine: 'codex' as const, codexMode: before.codexMode } : {}) }
       // The restarted runner resumes the same session (a chat that never got a turn has no transcript to resume).
       if (before.sessionId && before.messages.length) opts.resume = before.sessionId
       if (before.requestedModel && before.requestedModel !== 'default') opts.model = before.requestedModel
@@ -2441,6 +2492,16 @@ export function wireEvents(): void {
     void window.desktop.usageAll().then((u) => useStore.setState({ accountUsage: u })).catch(() => {})
     window.desktop.onUsageAll((u) => useStore.setState({ accountUsage: u }))
   }
+  // Codex accounts (desktop and phone; the phone only reads them).
+  const applyCodexAccounts = (a: AccountsState): void => {
+    const switched = a.active !== useStore.getState().codexAccounts.active
+    useStore.setState({ codexAccounts: a })
+    if (switched) void useStore.getState().checkCodex()
+  }
+  void window.desktop.codexAccountsList().then((a) => useStore.setState({ codexAccounts: a })).catch(() => {})
+  window.desktop.onCodexAccountsChanged(applyCodexAccounts)
+  void window.desktop.codexUsageAll().then((u) => useStore.setState({ codexAccountUsage: u })).catch(() => {})
+  window.desktop.onCodexUsageAll((u) => useStore.setState({ codexAccountUsage: u }))
   window.desktop.onSharedPrefChanged(({ key, value }) => {
     if (SHARED_PREFS.includes(key)) applyShared(key, value)
   })
@@ -2512,6 +2573,17 @@ export function wireEvents(): void {
           s.sessionSortTime[message.session_id] = codexSortSlot.get(chatId)!
           codexSortSlot.delete(chatId)
           prefs.set('sessionSortTime', s.sessionSortTime)
+        }
+        const forkedFrom = message.type === 'system' && message.subtype === 'init' ? (message as { _ccdForkedFrom?: string })._ccdForkedFrom : undefined
+        if (forkedFrom && message.session_id) {
+          // The thread was locked elsewhere and the runner continues in a fork: like /clear, the old thread is hidden and the fork takes over its slot.
+          const keep = s.sessionSortTime[forkedFrom] ?? s.sessions.find((x) => x.sessionId === forkedFrom)?.createdAt ?? c.createdAt ?? Date.now()
+          if (!s.hiddenSessions.includes(forkedFrom)) s.hiddenSessions.push(forkedFrom)
+          delete s.sessionSortTime[forkedFrom]
+          s.sessionSortTime[message.session_id] = keep
+          prefs.set('hiddenSessions', s.hiddenSessions)
+          prefs.set('sessionSortTime', s.sessionSortTime)
+          void Promise.resolve().then(() => useStore.getState().loadSessions())
         }
         if (message.type === 'result' && c.error && CODEX_AUTH_ERROR.test(c.error) && s.codexStatus) s.codexStatus.loggedIn = false
       } else if (isClaude(c.engine) && c.error === 'authentication_failed' && !isPhone && (!c.account || c.account === s.accounts.active)) s.auth = 'out'

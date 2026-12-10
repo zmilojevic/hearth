@@ -76,7 +76,14 @@ export class CodexServer {
   constructor(
     private log: (s: string) => void,
     private version: string,
+    /** `env` replaces the child env (extra accounts: their CODEX_HOME); `privateOnly` skips the shared daemon and always uses a private stdio child. */
+    private options: { env?: NodeJS.ProcessEnv; privateOnly?: boolean } = {},
   ) {}
+
+  /** Env for `codex --version` and the stdio child. */
+  get env(): NodeJS.ProcessEnv {
+    return this.childEnv()
+  }
 
   /** Connects and runs the initialize handshake (once; concurrent callers share it). */
   ensure(): Promise<void> {
@@ -92,7 +99,7 @@ export class CodexServer {
   }
 
   private async open(bin: string): Promise<void> {
-    if (process.platform !== 'win32' && process.env.CCD_CODEX_TRANSPORT !== 'stdio') {
+    if (!this.options.privateOnly && process.platform !== 'win32' && process.env.CCD_CODEX_TRANSPORT !== 'stdio') {
       if (await this.tryDaemon(2)) return
       this.log('codex: daemon socket unavailable, running `codex app-server daemon start`')
       if (await this.startDaemon(bin)) {
@@ -101,7 +108,7 @@ export class CodexServer {
       this.log('codex: shared daemon unavailable, falling back to a private stdio app-server')
     }
     await this.attach(this.spawnStdio(bin))
-    this.log('codex: transport = private stdio app-server')
+    this.log(`codex: transport = private stdio app-server${this.options.privateOnly ? ' (extra account)' : ''}`)
   }
 
   private async tryDaemon(attempts: number): Promise<boolean> {
@@ -131,6 +138,7 @@ export class CodexServer {
   }
 
   private childEnv(): NodeJS.ProcessEnv {
+    if (this.options.env) return { ...this.options.env }
     const env: NodeJS.ProcessEnv = { ...process.env }
     for (const k of Object.keys(env)) if (k.startsWith('ELECTRON_') || k.startsWith('CCD_')) delete env[k]
     return env

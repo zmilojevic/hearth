@@ -13,10 +13,10 @@ type Phase = 'starting' | 'running' | 'failed' | 'done'
 export default function LoginDialog({ provider = 'claude', account }: { provider?: 'claude' | 'codex'; account?: string }) {
   const closeLogin = useStore((s) => s.closeLogin)
   // Extra accounts are named in the title; the default (or only) account keeps the plain wording.
-  const accountId = useStore((s) => account ?? s.accounts.active)
-  const extra = provider === 'claude' && accountId !== 'default'
+  const accountId = useStore((s) => account ?? (provider === 'codex' ? s.codexAccounts.active : s.accounts.active))
+  const extra = accountId !== 'default'
   const accountName = useStore((s) => {
-    const a = s.accounts.accounts.find((x) => x.id === accountId)
+    const a = (provider === 'codex' ? s.codexAccounts : s.accounts).accounts.find((x) => x.id === accountId)
     return a?.label || a?.email?.split('@')[0] || ''
   })
   const [phase, setPhase] = useState<Phase>('starting')
@@ -78,13 +78,14 @@ export default function LoginDialog({ provider = 'claude', account }: { provider
       setPhase('running')
       const recheck =
         provider === 'codex'
-          ? useStore.getState().checkCodex().then(() => !!useStore.getState().codexStatus?.loggedIn)
+          ? useStore.getState().checkCodex(account).then((st) => !!st?.loggedIn)
           : useStore.getState().checkAuth(account).then((s) => s === 'in')
       void recheck.then((loggedIn) => {
         if (!alive) return
         if (loggedIn) {
           setPhase('done')
           if (provider === 'claude') void window.desktop.getUsage(true).catch(() => null)
+          else void window.desktop.codexUsage(account).catch(() => null)
           closeLogin(true)
         } else setPhase('failed')
       })
@@ -105,7 +106,7 @@ export default function LoginDialog({ provider = 'claude', account }: { provider
     setQr(false)
     setCode('')
     setSent(false)
-    void (provider === 'codex' ? window.desktop.codexLogin() : window.desktop.authLogin(account)).then((r) => {
+    void (provider === 'codex' ? window.desktop.codexLogin(account) : window.desktop.authLogin(account)).then((r) => {
       if (!alive) {
         if (r.id) void window.desktop.ptyKill(r.id)
         return
@@ -161,7 +162,7 @@ export default function LoginDialog({ provider = 'claude', account }: { provider
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div className="modal login-modal">
         <div className="modal-head">
-          <h3>{provider === 'codex' ? 'Log in to Codex' : extra ? `Log in – ${accountName || 'new account'}` : 'Log in to Claude'}</h3>
+          <h3>{provider === 'codex' ? (extra ? `Log in to Codex – ${accountName || 'new account'}` : 'Log in to Codex') : extra ? `Log in – ${accountName || 'new account'}` : 'Log in to Claude'}</h3>
           <button className="icon-btn" onClick={close} title="Close">
             <X size={16} />
           </button>

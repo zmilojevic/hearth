@@ -97,6 +97,7 @@ function PairDialog({ onClose }: { onClose: () => void }) {
 
 /** Gear menu in the top bar for app preferences. */
 export default function SettingsPopover() {
+  const codexInstalled = useStore((s) => !!s.codexStatus?.installed)
   const notifications = useStore((s) => s.notifications)
   const setNotifications = useStore((s) => s.setNotifications)
   const notifySound = useStore((s) => s.notifySound)
@@ -177,6 +178,7 @@ export default function SettingsPopover() {
           {!isPhone && (
             <>
           <AccountsSection />
+          {codexInstalled && <AccountsSection provider="codex" />}
           <div className="toggle-row">
             <span className="toggle-text">
               <span>Editor</span>

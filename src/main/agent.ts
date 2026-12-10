@@ -19,7 +19,7 @@ import { CHATS_DIR } from './paths'
 import { claudeExecutable } from './claudeBin'
 import { accountEnv, activeAccount, ensureAccountDir, resolveAccount } from './accounts'
 import type { Runner } from './runnerTypes'
-import type { CodexServer } from './codex/appServer'
+import type { CodexPool } from './codex/accounts'
 import { CodexRunner } from './codex/runner'
 import { LocalRunner } from './local/runner'
 import type { StartChatOptions, LiveChat, AttachResult, PermissionRequest, PermissionResponse, PermissionMode, ModelChoice, EffortLevel, SlashCommandInfo, AgentChoice, UserContent, McpServerInfo, McpAuthResult, RewindFilesResult } from '../shared/types'
@@ -663,7 +663,7 @@ export class RunnerRegistry {
 
   private liveTimer: ReturnType<typeof setTimeout> | undefined
 
-  constructor(private emit: Emit, private log: (s: string) => void, private codex: CodexServer) {
+  constructor(private emit: Emit, private log: (s: string) => void, private codex: CodexPool) {
     // Runners kept alive only by phones are reaped once idle for 30 minutes.
     setInterval(() => this.reap(), 60_000).unref?.()
   }
@@ -715,6 +715,12 @@ export class RunnerRegistry {
     return this.close(chatId)
   }
 
+  /** A Codex chat runs on the server of its account (unknown / missing = the active Codex account). */
+  private startCodex(opts: StartChatOptions, gen: number): CodexRunner {
+    const account = this.codex.resolve(opts.account)
+    return new CodexRunner({ ...opts, account }, this.codex.server(account), this.emit, this.log, gen, this.changed, account)
+  }
+
   /** Starts (or restarts) the chat's CLI process and returns the runner's generation. */
   start(opts: StartChatOptions, client: string): number {
     const gen = this.nextGen++
@@ -730,7 +736,7 @@ export class RunnerRegistry {
     }
     const r: Runner =
       opts.engine === 'codex'
-        ? new CodexRunner(opts, this.codex, this.emit, this.log, gen, this.changed)
+        ? this.startCodex(opts, gen)
         : opts.engine === 'local'
           ? new LocalRunner(opts, this.emit, this.log, gen, this.changed)
           : new ChatRunner(opts, this.emit, this.log, gen, this.changed)
@@ -744,6 +750,12 @@ export class RunnerRegistry {
 
   get(chatId: string): Runner | undefined {
     return this.runners.get(chatId)
+  }
+
+  /** The account (Claude or Codex) the chat's runner uses; undefined for local chats. */
+  accountOf(chatId: string): string | undefined {
+    const r = this.runners.get(chatId)
+    return r instanceof ChatRunner || r instanceof CodexRunner ? r.account : undefined
   }
 
   /** The chat's runner when it is a Claude one (Remote Control and anything else Claude-only). */

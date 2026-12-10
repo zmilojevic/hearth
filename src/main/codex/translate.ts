@@ -113,7 +113,7 @@ export const blockDelta = (sid: string, msgId: string, kind: 'text' | 'thinking'
 export const blockStop = (sid: string, msgId: string): Json => streamEvent(sid, msgId, { type: 'content_block_stop', index: 0 })
 export const messageStop = (sid: string, msgId: string): Json => streamEvent(sid, msgId, { type: 'message_stop' })
 
-export const initMessage = (sessionId: string, model: string | undefined, cwd: string, effort?: string | null): Json => ({
+export const initMessage = (sessionId: string, model: string | undefined, cwd: string, effort?: string | null, forkedFrom?: string): Json => ({
   type: 'system',
   subtype: 'init',
   uuid: randomUUID(),
@@ -123,6 +123,7 @@ export const initMessage = (sessionId: string, model: string | undefined, cwd: s
   tools: [],
   slash_commands: [],
   ...(effort ? { effort } : {}),
+  ...(forkedFrom ? { _ccdForkedFrom: forkedFrom } : {}),
 })
 
 /** `update_plan` steps as a TodoWrite call (same id every time, so the card updates in place). */

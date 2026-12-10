@@ -71,6 +71,7 @@ export default function ChatView({ chatId }: { chatId: string }) {
     return c?.engine === 'codex' && !!c.error && /already has an active writer/i.test(c.error)
   })
   const accounts = useStore((s) => s.accounts)
+  const codexAccounts = useStore((s) => s.codexAccounts)
   const codexReady = useStore((s) => !!s.codexStatus?.installed && s.codexStatus.loggedIn)
   const claudeUsage = useStore((s) => s.claudeUsage)
   const switchAt = useStore((s) => s.accountSwitchAt)
@@ -149,7 +150,7 @@ export default function ChatView({ chatId }: { chatId: string }) {
           </div>
         )}
         <SubagentsLive chatId={chatId} busy={busy} />
-        {chat.engine === 'codex' && <CodexLoginCard />}
+        {chat.engine === 'codex' && <CodexLoginCard account={chat.account} />}
         {chat.engine === 'local' && <LocalDownCard />}
         {writerBusy && (
           <div className="info-note">
@@ -173,6 +174,26 @@ export default function ChatView({ chatId }: { chatId: string }) {
             {isClaude(chat.engine) && !isPhone && RATE_LIMIT.test(chat.error) &&
               loggedInAccounts(accounts)
                 .filter((a) => a.id !== (chat.account ?? accounts.active))
+                .map((a) => (
+                  <button
+                    key={a.id}
+                    className="btn"
+                    title={
+                      resumeOnSwitch
+                        ? `Switch this chat to ${accountLabel(a)} and resume the interrupted work`
+                        : `Switch this chat to ${accountLabel(a)}`
+                    }
+                    onClick={() => {
+                      void useStore.getState().continueWithAccount(chatId, a.id, { resume: useStore.getState().resumeOnSwitch })
+                      focusComposerSoon()
+                    }}
+                  >
+                    Continue with {accountLabel(a)}
+                  </button>
+                ))}
+            {chat.engine === 'codex' && !isPhone && RATE_LIMIT.test(chat.error) &&
+              loggedInAccounts(codexAccounts)
+                .filter((a) => a.id !== (chat.account ?? codexAccounts.active))
                 .map((a) => (
                   <button
                     key={a.id}

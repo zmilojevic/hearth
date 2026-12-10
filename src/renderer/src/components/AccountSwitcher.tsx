@@ -6,14 +6,15 @@ import Dropdown from './Dropdown'
 
 const ADD = '__add'
 
-/** Top-bar chip (desktop, only with two or more Claude accounts): shows the active account and switches it. */
-export default function AccountSwitcher() {
-  const accounts = useStore((s) => s.accounts)
+/** Top-bar chip (desktop, only with two or more accounts of the provider): shows the active account and switches it. */
+export default function AccountSwitcher({ provider = 'claude' }: { provider?: 'claude' | 'codex' }) {
+  const codex = provider === 'codex'
+  const accounts = useStore((s) => (codex ? s.codexAccounts : s.accounts))
   const chatAccount = useStore((s) => {
     const c = s.activeChatId ? s.chats[s.activeChatId] : undefined
-    return c && isClaude(c.engine) ? c.account : undefined
+    return c && (codex ? c.engine === 'codex' : isClaude(c.engine)) ? c.account : undefined
   })
-  const usage = useStore((s) => s.accountUsage)
+  const usage = useStore((s) => (codex ? s.codexAccountUsage : s.accountUsage))
   if (isPhone || accounts.accounts.length < 2) return null
   const active = accounts.accounts.find((a) => a.id === accounts.active) ?? accounts.accounts[0]
   const options = [
@@ -37,10 +38,11 @@ export default function AccountSwitcher() {
       options={options}
       icon={<UserRound size={13} />}
       labelOverride={accountLabel(active)}
-      title="Claude account"
+      title={codex ? 'Codex account' : 'Claude account'}
       onChange={(v) => {
-        if (v === ADD) void useStore.getState().addAccount()
-        else void useStore.getState().setActiveAccount(v)
+        const st = useStore.getState()
+        if (v === ADD) void (codex ? st.addCodexAccount() : st.addAccount())
+        else void (codex ? st.setActiveCodexAccount(v) : st.setActiveAccount(v))
       }}
     />
     {chatAccount && chatAccount !== accounts.active && (

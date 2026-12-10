@@ -79,7 +79,7 @@ function save(): void {
   for (const l of listeners) l()
 }
 
-function writeAtomic(file: string, text: string): void {
+export function writeAtomic(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.${process.pid}.tmp`
   writeFileSync(tmp, text)
@@ -121,7 +121,7 @@ export function accountEnv(id: string): Record<string, string> | undefined {
   return env
 }
 
-function link(target: string, path: string): void {
+export function link(target: string, path: string): void {
   try {
     lstatSync(path)
     return // exists (a link or a real entry): leave it

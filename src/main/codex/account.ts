@@ -8,11 +8,13 @@ import type { CodexAccount, CodexModel, RateLimitSnapshot, RateLimitWindow } fro
 
 const MODELS_TTL_MS = 10 * 60_000
 const USAGE_TTL_MS = 30_000
-let modelsCache: { at: number; models: ModelChoice[] } | undefined
+/** Per server (every account has its own). */
+const modelsCache = new WeakMap<CodexServer, { at: number; models: ModelChoice[] }>()
 
 /** `model/list` as ModelChoice[] (hidden models left out; efforts are Codex's own strings, `ultra` included). */
 export async function listCodexModels(server: CodexServer): Promise<ModelChoice[]> {
-  if (modelsCache && Date.now() - modelsCache.at < MODELS_TTL_MS) return modelsCache.models
+  const cached = modelsCache.get(server)
+  if (cached && Date.now() - cached.at < MODELS_TTL_MS) return cached.models
   const out: ModelChoice[] = []
   let cursor: string | null = null
   do {
@@ -29,7 +31,7 @@ export async function listCodexModels(server: CodexServer): Promise<ModelChoice[
     }
     cursor = res.nextCursor
   } while (cursor)
-  if (out.length) modelsCache = { at: Date.now(), models: out }
+  if (out.length) modelsCache.set(server, { at: Date.now(), models: out })
   return out
 }
 
@@ -95,12 +97,17 @@ export class CodexAccountService {
     })
   }
 
+  /** Last known usage (no request). */
+  cached(): PlanUsage | null {
+    return this.usageCache
+  }
+
   private readVersion(): Promise<string | undefined> {
     if (this.versionAsked) return Promise.resolve(this.version)
     const bin = codexBinary()
     if (!bin) return Promise.resolve(undefined)
     return new Promise((resolve) => {
-      execFile(bin, ['--version'], { timeout: 10_000, windowsHide: true, shell: process.platform === 'win32' && bin.endsWith('.cmd') }, (_e, out) => {
+      execFile(bin, ['--version'], { timeout: 10_000, env: this.server.env, windowsHide: true, shell: process.platform === 'win32' && bin.endsWith('.cmd') }, (_e, out) => {
         this.versionAsked = true
         this.version = String(out).trim().replace(/^codex(-cli)?\s+/i, '') || undefined
         resolve(this.version)

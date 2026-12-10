@@ -125,3 +125,35 @@ primary window = row kind `session`, secondary = `weekly_all`, other buckets = `
 - Setup: `CodexLoginCard` (ChatView, when `codexStatus.loggedIn === false`, set at start or by a Codex turn failing with an auth-looking error) opens `LoginDialog provider="codex"`
   (store `loginProvider`; re-checks `codex:status` on pty exit); `AgentsMdCard` (above the composer of an empty project Codex chat, `codex:hasAgentsMd`) with an "Initialize" button.
   Styles: `styles/codex.css`.
+
+## Multiple accounts
+
+Several Codex logins, modelled on the Claude accounts feature (`src/main/codex/accounts.ts`, state `<userData>/codex-accounts.json` `{active, accounts:[{id,label?,email?,plan?}]}`;
+`default` is today's behaviour and always first, extras are `cx-<8 hex>`).
+
+- Codex keeps its login in `$CODEX_HOME/auth.json`, and one app-server process = one login. An extra account is therefore a `CODEX_HOME` of its own,
+  `<userData>/codex-homes/<id>`, holding only its own `auth.json`; `ensureCodexAccountDir` symlinks the rest from the base dir (`$CODEX_HOME|~/.codex`):
+  `config.toml`, `AGENTS.md`, `sessions`, `archived_sessions`, `thread-writer-locks`, `session_index.jsonl`, `history.jsonl`, `skills`, `plugins`, `prompts`, `rules`,
+  `memories`, `shell_snapshots` (never auth or caches). The sqlite state is not linked: `CODEX_SQLITE_HOME=<base dir>` makes every account use the same thread DB.
+  `codexAccountEnv(id)` = process env minus `ELECTRON_*`/`CCD_*` + those two variables (undefined for the default account: no override at all).
+- `CodexPool` (same file) keeps one `CodexServer` + `CodexAccountService` per account, lazily. Default = the shared daemon exactly as before; extras use
+  `new CodexServer(log, version, {env, privateOnly: true})` = a private stdio `codex app-server` child (no daemon, never started or stopped by Hearth). Sessions
+  list/messages/rename/delete/unarchive always use the default server (shared state). The models cache is per server.
+- `RunnerRegistry` resolves `StartChatOptions.account` for Codex chats (unknown/missing = the active Codex account) and hands the runner that account's server;
+  `CodexRunner.account` is reported in `LiveChat`/`attachInfo`/`chat:start`. Running chats keep their account; switching = restart on the same thread with another account
+  (`continueWithAccount`, engine-aware).
+- Thread locks (verified with throwaway scripts, Codex 0.172): the daemon keeps a thread loaded, and locked, indefinitely after it ran there (`thread/unsubscribe` does not unload it,
+  there is no unload call), and a private server holds its threads until it stops. So `thread/resume` on a different account's server fails with "already has an active writer", while
+  `thread/fork` works across servers. `CodexRunner.resumeThread` therefore falls back to `thread/fork` on the same server (logged as `codex: thread <id> is locked by another process,
+  continuing in fork <newId>`), copies the old thread's name to the fork and marks its `system/init` with `_ccdForkedFrom: <oldId>`. The renderer then handles it like Codex `/clear`: the
+  old thread goes into `hiddenSessions` (shows under "Archived"), the fork inherits the sidebar slot (`sessionSortTime`), the shown messages stay and `openTabs` follows the new id.
+  Caveat: deleting the original thread fails ("forked history still references it") while the fork exists.
+- IPC: `codexAccounts:list` (phone-allowed) / `setActive|add|remove` (phone-blocked), event `codexAccounts:changed`; `codex:status|usage|models(account?)` (default = the active
+  Codex account; `codex:status` stores email/plan), `codex:login(account?)` (hidden pty with the account's `CODEX_HOME`), `codex:usageAll` + `codex:usageAllChanged`
+  (1 s debounce). `codex:usageChanged` stays "the active account's usage" (`null` right after a switch without a cached value). Live `account/rateLimits/updated`
+  of any account's server updates that account's cache; the usual refresh (rollout activity, hourly, back-off) covers the active account, the other logged-in accounts are
+  refreshed hourly one at a time (not in the first 30 s), and extra accounts' email/plan are filled once 30 s after startup.
+- Renderer: store `codexAccounts`, `codexAccountUsage`, `setActiveCodexAccount` (also restarts open Codex chats without a turn), `addCodexAccount` (then the login dialog, removed
+  again when it closes without a login; `loginPending = {provider, id}`), `removeCodexAccount`; `checkCodex(account?)`; gear menu "Codex accounts" (`AccountsSection provider="codex"`,
+  shown when Codex is installed; a row without a login gets a "Log in" button); `AccountSwitcher provider="codex"` left of the Codex meter with >= 2 accounts (plus the dashed
+  `chat: <label>` pill); a rate-limit error in a Codex chat offers "Continue with <account>" for the other logged-in Codex accounts.
