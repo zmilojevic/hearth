@@ -664,7 +664,8 @@ export default function Sidebar() {
 
   // Tab / Shift+Tab (bubble phase, so composer pickers that complete with Tab have already called preventDefault) and
   // Ctrl+Tab / Ctrl+Shift+Tab (capture phase, works everywhere incl. terminal and text fields) open the next/previous
-  // rendered row immediately on every press. `lastTarget` is the row opened by the previous press (React may not
+  // rendered row immediately on every press. The mouse back/forward buttons (3/4, capture-phase mouseup) step to the
+  // previous/next row the same way. `lastTarget` is the row opened by the previous press (React may not
   // have re-rendered yet); it is only trusted for 1 s.
   const allGroupsRef = useRef(allGroups)
   allGroupsRef.current = allGroups
@@ -672,7 +673,7 @@ export default function Sidebar() {
   openSessionRef.current = openSession
   const lastTargetRef = useRef<{ sid: string; at: number } | null>(null)
   useEffect(() => {
-    const step = (e: KeyboardEvent): void => {
+    const step = (back: boolean): void => {
       const root = scrollRef.current
       if (!root) return
       const rows = Array.from(root.querySelectorAll<HTMLElement>('.row[data-sid]')).filter(notInert)
@@ -684,7 +685,7 @@ export default function Sidebar() {
       const startSid = last && rows.some((r) => r.dataset.sid === last) ? last : active
       const from = startSid ? rows.findIndex((r) => r.dataset.sid === startSid) : -1
       const n = rows.length
-      const next = e.shiftKey ? (from < 0 ? n - 1 : (from - 1 + n) % n) : from < 0 ? 0 : (from + 1) % n
+      const next = back ? (from < 0 ? n - 1 : (from - 1 + n) % n) : from < 0 ? 0 : (from + 1) % n
       const sid = rows[next].dataset.sid!
       rows[next].scrollIntoView({ block: 'nearest' })
       lastTargetRef.current = { sid, at: Date.now() }
@@ -698,7 +699,7 @@ export default function Sidebar() {
       e.preventDefault()
       e.stopPropagation()
       if (overlayOpen()) return
-      step(e)
+      step(e.shiftKey)
     }
     const onPlainDown = (e: KeyboardEvent): void => {
       if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || !scrollRef.current) return
@@ -708,13 +709,26 @@ export default function Sidebar() {
       if (t?.closest('textarea') && !t.matches('.composer textarea')) return
       if (overlayOpen()) return
       e.preventDefault()
-      step(e)
+      step(e.shiftKey)
+    }
+    const onMouseDown = (e: MouseEvent): void => {
+      if (e.button === 3 || e.button === 4) e.preventDefault()
+    }
+    const onMouseUp = (e: MouseEvent): void => {
+      if (e.button !== 3 && e.button !== 4) return
+      e.preventDefault()
+      if (overlayOpen() || !scrollRef.current) return
+      step(e.button === 3)
     }
     window.addEventListener('keydown', onCtrlDown, true)
     window.addEventListener('keydown', onPlainDown)
+    window.addEventListener('mousedown', onMouseDown, true)
+    window.addEventListener('mouseup', onMouseUp, true)
     return () => {
       window.removeEventListener('keydown', onCtrlDown, true)
       window.removeEventListener('keydown', onPlainDown)
+      window.removeEventListener('mousedown', onMouseDown, true)
+      window.removeEventListener('mouseup', onMouseUp, true)
     }
   }, [])
 
