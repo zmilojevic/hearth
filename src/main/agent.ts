@@ -12,8 +12,9 @@ import {
   type PermissionUpdate,
 } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { CHATS_DIR } from './paths'
 import { claudeExecutable } from './claudeBin'
@@ -234,7 +235,7 @@ export class ChatRunner implements Runner {
         })
       })
 
-    // In-process MCP server: lets the agent rename its own chat.
+    // In-process MCP server: lets the agent rename its own chat and open new ones.
     const hearth = createSdkMcpServer({
       name: 'hearth',
       version: '1',
@@ -256,12 +257,33 @@ export class ChatRunner implements Runner {
             }
           },
         ),
+        tool(
+          'new_chat',
+          'Open a new Hearth chat (Claude) in a folder and send it a first message, so a separate session starts working on it in the background. The user stays in the current chat; the new one appears in the Hearth sidebar.',
+          {
+            cwd: z.string().min(1).describe('Absolute path of an existing directory the new chat runs in'),
+            prompt: z.string().min(1).describe("The new chat's first user message"),
+            title: z.string().min(1).max(120).optional().describe('Chat title, short (a few words)'),
+          },
+          async (args) => {
+            const cwd = String(args.cwd ?? '').trim()
+            const prompt = String(args.prompt ?? '')
+            const title = args.title?.replace(/\s+/g, ' ').trim() || undefined
+            const isDir = isAbsolute(cwd) && existsSync(cwd) && statSync(cwd).isDirectory()
+            if (!isDir) return { content: [{ type: 'text' as const, text: `Not an existing directory (absolute path required): ${cwd}` }], isError: true }
+            if (!prompt.trim()) return { content: [{ type: 'text' as const, text: 'Prompt is empty' }], isError: true }
+            const chatId = randomUUID()
+            this.emit('hearth:newChat', { chatId, cwd, prompt, title })
+            return { content: [{ type: 'text' as const, text: `New chat ${chatId}${title ? ` "${title}"` : ''} started in ${cwd}` }] }
+          },
+        ),
       ],
     })
 
     const options: Options = {
       mcpServers: { hearth },
-      allowedTools: ['mcp__hearth__rename_chat'],
+      allowedTools: ['mcp__hearth__rename_chat', 'mcp__hearth__new_chat'],
+      ...(this.opts.title && !this.opts.resume ? { title: this.opts.title } : {}),
       cwd: this.opts.cwd,
       permissionMode: this.opts.permissionMode,
       allowDangerouslySkipPermissions: this.opts.permissionMode === 'bypassPermissions',

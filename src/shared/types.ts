@@ -169,6 +169,8 @@ export interface StartChatOptions {
   engine?: Engine
   /** Codex chats only (`permissionMode` is ignored for them). */
   codexMode?: CodexMode
+  /** Title for a new Claude session (ignored on resume). */
+  title?: string
   /** Claude project chats only: appended to the claude_code system prompt (the project note). */
   appendSystemPrompt?: string
   /** Claude account id (see accounts.ts), or Codex account id for Codex chats (codex/accounts.ts); defaults to the active account of that engine. Running chats keep the one they started with. */
@@ -531,6 +533,8 @@ export interface DesktopApi {
   onNotificationClick(cb: (e: { chatId: string }) => void): () => void
   /** Tray menu "New chat". */
   onTrayNewChat(cb: () => void): () => void
+  /** The `new_chat` tool of the hearth MCP server: open a Claude chat in the background and send `prompt`. */
+  onHearthNewChat(cb: (r: { chatId: string; cwd: string; prompt: string; title?: string }) => void): () => void
   onUpdateProgress(cb: (p: UpdateProgress) => void): () => void
   // ---- @file mentions / plan mode
   /** File/folder suggestions for an `@` mention from the CLI's file index (relative paths, folders end with '/'). */

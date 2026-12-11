@@ -264,7 +264,7 @@ interface State {
   /** Open a session in a tab; `background` leaves the active chat alone (startup restore). */
   openSession(s: SessionSummary, fork?: boolean, background?: boolean): Promise<void>
   /** `engine` defaults to the project's default engine; Codex chats take `codexMode` (default: last used). */
-  newChat(opts: { cwd: string; model?: string; permissionMode: PermissionMode; engine?: Engine; codexMode?: CodexMode }): Promise<string>
+  newChat(opts: { cwd: string; model?: string; permissionMode: PermissionMode; engine?: Engine; codexMode?: CodexMode; chatId?: string; title?: string; background?: boolean }): Promise<string>
   /** A general chat (no project folder) with the last-used model, effort and mode. */
   newGeneralChat(opts?: { engine?: 'local'; model?: string }): Promise<void>
   activate(chatId: string | null): void
@@ -825,8 +825,7 @@ export const useStore = create<State>()(
       refreshAfterStart(chatId)
     },
 
-    async newChat({ cwd, model: picked, permissionMode, engine: wanted, codexMode: pickedMode }) {
-      const chatId = crypto.randomUUID()
+    async newChat({ cwd, model: picked, permissionMode, engine: wanted, codexMode: pickedMode, chatId = crypto.randomUUID(), title, background }) {
       const engine: Engine = (wanted ?? engineFor(cwd)) === 'codex' && codexInstalled() ? 'codex' : 'claude'
       const codex = engine === 'codex'
       const codexMode: CodexMode = pickedMode ?? get().lastCodexMode
@@ -835,7 +834,7 @@ export const useStore = create<State>()(
       if (picked !== undefined) prefs.set(codex ? 'lastCodexModel' : 'lastModel', model)
       if (codex) prefs.set('lastCodexMode', codexMode)
       else prefs.set('lastMode', permissionMode)
-      const rootCwd = projectRoot(cwd)
+      const rootCwd = background ? get().lastCwd : projectRoot(cwd)
       prefs.set('lastCwd', rootCwd)
       if (codex) {
         void get().checkCodex()
@@ -853,7 +852,7 @@ export const useStore = create<State>()(
           ...emptyModel(),
           chatId,
           createdAt: Date.now(),
-          title: 'New chat',
+          title: title ?? 'New chat',
           cwd,
           // A Codex thread id only exists once thread/start answered (system init sets it).
           sessionId: codex ? undefined : chatId,
@@ -868,12 +867,15 @@ export const useStore = create<State>()(
           ...chatExtras(engine, codexMode),
         }
         s.tabs.push(chatId)
-        s.activeChatId = chatId
-        s.workflowsRoot = null
-        s.recent = [chatId, ...s.recent.filter((x) => x !== chatId)]
-        s.showNewDialog = false
+        if (background) s.recent = [...s.recent.filter((x) => x !== chatId), chatId]
+        else {
+          s.activeChatId = chatId
+          s.workflowsRoot = null
+          s.recent = [chatId, ...s.recent.filter((x) => x !== chatId)]
+          s.showNewDialog = false
+        }
       })
-      const opts: StartChatOptions = { chatId, cwd, permissionMode, ...(codex ? { engine, codexMode } : {}) }
+      const opts: StartChatOptions = { chatId, cwd, permissionMode, ...(codex ? { engine, codexMode } : {}), ...(title ? { title } : {}) }
       if (model !== 'default') opts.model = model
       if (effort !== 'default') opts.effort = effort as EffortLevel
       await startRunner(chatId, opts)

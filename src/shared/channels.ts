@@ -128,6 +128,7 @@ export const EVENTS = {
   onSessionsChanged: 'sessions:changed',
   onNotificationClick: 'notification:click',
   onTrayNewChat: 'tray:newChat',
+  onHearthNewChat: 'hearth:newChat',
   onUpdateProgress: 'update:progress',
   onPtyData: 'pty:data',
   onPtyExit: 'pty:exit',
@@ -177,7 +178,7 @@ export const PHONE_BLOCKED: ReadonlySet<string> = new Set([
 ])
 
 /** Events that never leave the desktop window. */
-export const DESKTOP_ONLY_EVENTS: ReadonlySet<string> = new Set(['pty:data', 'pty:exit', 'notification:click', 'tray:newChat', 'update:progress'])
+export const DESKTOP_ONLY_EVENTS: ReadonlySet<string> = new Set(['pty:data', 'pty:exit', 'notification:click', 'tray:newChat', 'hearth:newChat', 'update:progress'])
 
 /** Prefs that shape the sidebar; kept in the main process and synced to every client (store field name == pref key). */
 export const SHARED_PREFS: readonly string[] = [

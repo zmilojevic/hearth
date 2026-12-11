@@ -129,6 +129,15 @@ export default function App() {
     [newGeneralChat],
   )
 
+  useEffect(
+    () =>
+      window.desktop.onHearthNewChat(({ chatId, cwd, prompt, title }) => {
+        const st = useStore.getState()
+        void st.newChat({ cwd, permissionMode: st.lastMode, engine: 'claude', chatId, title, background: true }).then((id) => st.sendMessage(id, prompt))
+      }),
+    [],
+  )
+
   useEffect(() => {
     // Shared guard for chat-level global hotkeys (Ctrl/Alt+W, Alt+Delete, Ctrl+K/L): returns the active chat when the
     // key may fire (no overlay open; inside a text field only for the empty composer), else undefined.
