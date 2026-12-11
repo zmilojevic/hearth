@@ -206,9 +206,28 @@ handle('sessions:unarchive', async (_ctx, sessionId: string) => {
   emit('sessions:changed', null)
 })
 
+// An extra account's private server keeps a thread's writer lock after unsubscribe, so the shared daemon
+// refuses to delete it ("active writer"); fall back to the other running servers.
+async function deleteCodexThread(id: string): Promise<void> {
+  try {
+    await codexDelete(codexPool.shared, id)
+  } catch (err) {
+    for (const s of codexPool.started()) {
+      if (s === codexPool.shared) continue
+      try {
+        await codexDelete(s, id)
+        return
+      } catch {
+        /* try the next server */
+      }
+    }
+    throw err
+  }
+}
+
 handle('sessions:delete', async (_ctx, sessionId: string, cwd?: string, engine?: Engine) => {
   if (isLocal(sessionId, engine)) return localDelete(sessionId)
-  if (isCodex(sessionId, engine)) return codexDelete(codexPool.shared, sessionId)
+  if (isCodex(sessionId, engine)) return deleteCodexThread(sessionId)
   await deleteSession(sessionId, { dir: cwd })
 })
 
@@ -218,7 +237,7 @@ handle('sessions:deleteProject', async (_ctx, cwd: string, sessionIds: string[])
   for (const id of sessionIds) {
     try {
       if (isLocalId(id)) localDelete(id)
-      else if (isCodexId(id)) await codexDelete(codexPool.shared, id)
+      else if (isCodexId(id)) await deleteCodexThread(id)
       else await deleteSession(id, { dir: cwd })
     } catch (err) {
       log(`deleteProject: ${id}: ${String(err)}`)
@@ -665,6 +684,14 @@ if (!process.env.ELECTRON_RENDERER_URL && !app.requestSingleInstanceLock()) {
           },
           { role: 'editMenu' },
           { label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }] },
+        ]),
+      )
+    } else {
+      // Replaces Electron's default menu, whose Ctrl+M (minimize) froze the window on Hyprland; the renderer owns
+      // Ctrl+R/W/Q/Shift+I, so only the zoom and fullscreen accelerators stay. Frameless, so no menu bar shows.
+      Menu.setApplicationMenu(
+        Menu.buildFromTemplate([
+          { label: 'View', submenu: [{ role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] },
         ]),
       )
     }

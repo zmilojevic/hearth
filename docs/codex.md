@@ -139,6 +139,7 @@ Several Codex logins, modelled on the Claude accounts feature (`src/main/codex/a
 - `CodexPool` (same file) keeps one `CodexServer` + `CodexAccountService` per account, lazily. Default = the shared daemon exactly as before; extras use
   `new CodexServer(log, version, {env, privateOnly: true})` = a private stdio `codex app-server` child (no daemon, never started or stopped by Hearth). Sessions
   list/messages/rename/delete/unarchive always use the default server (shared state). The models cache is per server.
+- Deleting a thread (`deleteCodexThread` in index.ts) tries the shared daemon first and, when it reports "active writer" (an extra account's private server keeps the lock after unsubscribe), falls back to the other running servers (`CodexPool.started()`).
 - `RunnerRegistry` resolves `StartChatOptions.account` for Codex chats (unknown/missing = the active Codex account) and hands the runner that account's server;
   `CodexRunner.account` is reported in `LiveChat`/`attachInfo`/`chat:start`. Running chats keep their account; switching = restart on the same thread with another account
   (`continueWithAccount`, engine-aware).

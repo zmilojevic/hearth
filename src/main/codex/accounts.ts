@@ -219,6 +219,11 @@ export class CodexPool {
     return this.entry(resolveCodexAccount(id)).service
   }
 
+  /** Servers created so far (never creates new entries). */
+  started(): CodexServer[] {
+    return [...this.entries.values()].map((e) => e.server)
+  }
+
   /** The default account's server: sessions listing, messages, rename, delete and unarchive use it (state is shared). */
   get shared(): CodexServer {
     return this.entry(DEFAULT_CODEX_ACCOUNT).server
