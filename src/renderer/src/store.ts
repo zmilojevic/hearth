@@ -148,6 +148,8 @@ interface State {
   projectNotes: Record<string, string>
   /** Session ids replaced by a /clear: transcript kept on disk, never listed in the sidebar. */
   hiddenSessions: string[]
+  /** Session ids flagged in the sidebar: always listed, ignoring the time window. */
+  flaggedSessions: string[]
   /** Sidebar lists archived chats too (cleared with /clear, archived in Codex). Per device. */
   showArchived: boolean
   /** Sidebar sort-time override for a session that replaced a cleared one (keeps the row's slot). */
@@ -296,6 +298,7 @@ interface State {
   /** "Edit from here": drop a user message and everything after it (Claude chats; forks the session before it) and put its text back in the composer. */
   rewindChat(chatId: string, userMsgId: string, opts: { restoreFiles: boolean }): Promise<void>
   setKeepWarm(sessionId: string, on: boolean): void
+  setFlagged(sessionId: string, on: boolean): void
   /** Remote Control (claude.ai/code, mobile app) for a session; project chats only. */
   setRemote(sessionId: string, on: boolean): void
   tickKeepWarm(): Promise<void>
@@ -542,6 +545,7 @@ export const useStore = create<State>()(
     findQuery: '',
     findSeq: 0,
     hiddenSessions: prefs.get<string[]>('hiddenSessions', []),
+    flaggedSessions: prefs.get<string[]>('flaggedSessions', []),
     showArchived: prefs.get<boolean>('showArchived', false),
     sessionSortTime: prefs.get<Record<string, number>>('sessionSortTime', {}),
     keepWarm: prefs.get<string[]>('keepWarm', []),
@@ -700,6 +704,11 @@ export const useStore = create<State>()(
         if (live.length !== keys.length) {
           for (const id of keys) if (!live.includes(id)) delete s.sessionSortTime[id]
           prefs.set('sessionSortTime', s.sessionSortTime)
+        }
+        const fl = isPhone ? s.flaggedSessions : s.flaggedSessions.filter((id) => disk.has(id) || open.has(id))
+        if (fl.length !== s.flaggedSessions.length) {
+          s.flaggedSessions = fl
+          prefs.set('flaggedSessions', fl)
         }
         const kw = s.keepWarm.filter((id) => disk.has(id) || open.has(id))
         if (kw.length !== s.keepWarm.length) {
@@ -1017,6 +1026,11 @@ export const useStore = create<State>()(
             s.keepWarm[i] = sessionId
             prefs.set('keepWarm', s.keepWarm)
           }
+          const fi = s.flaggedSessions.indexOf(oldId)
+          if (fi >= 0 && sessionId) {
+            s.flaggedSessions[fi] = sessionId
+            prefs.set('flaggedSessions', s.flaggedSessions)
+          }
           // Remote Control does not carry over to the new session id.
           if (s.remoteSessions.includes(oldId)) {
             s.remoteSessions = s.remoteSessions.filter((id) => id !== oldId)
@@ -1097,6 +1111,11 @@ export const useStore = create<State>()(
         if (i >= 0) {
           s.keepWarm[i] = sessionId
           prefs.set('keepWarm', s.keepWarm)
+        }
+        const fi = s.flaggedSessions.indexOf(oldId)
+        if (fi >= 0) {
+          s.flaggedSessions[fi] = sessionId
+          prefs.set('flaggedSessions', s.flaggedSessions)
         }
         if (s.remoteSessions.includes(oldId)) {
           s.remoteSessions = s.remoteSessions.filter((id) => id !== oldId)
@@ -1263,6 +1282,15 @@ export const useStore = create<State>()(
         prefs.set('keepWarm', s.keepWarm)
       })
       syncKeepAwake()
+    },
+
+    setFlagged(sessionId, on) {
+      set((s) => {
+        const has = s.flaggedSessions.includes(sessionId)
+        if (on && !has) s.flaggedSessions.push(sessionId)
+        else if (!on && has) s.flaggedSessions = s.flaggedSessions.filter((id) => id !== sessionId)
+        prefs.set('flaggedSessions', s.flaggedSessions)
+      })
     },
 
     setRemote(sessionId, on) {
@@ -2583,7 +2611,10 @@ export function wireEvents(): void {
           if (!s.hiddenSessions.includes(forkedFrom)) s.hiddenSessions.push(forkedFrom)
           delete s.sessionSortTime[forkedFrom]
           s.sessionSortTime[message.session_id] = keep
+          const fi = s.flaggedSessions.indexOf(forkedFrom)
+          if (fi >= 0) s.flaggedSessions[fi] = message.session_id
           prefs.set('hiddenSessions', s.hiddenSessions)
+          prefs.set('flaggedSessions', s.flaggedSessions)
           prefs.set('sessionSortTime', s.sessionSortTime)
           void Promise.resolve().then(() => useStore.getState().loadSessions())
         }

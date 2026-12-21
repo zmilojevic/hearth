@@ -183,6 +183,7 @@ export const DESKTOP_ONLY_EVENTS: ReadonlySet<string> = new Set(['pty:data', 'pt
 /** Prefs that shape the sidebar; kept in the main process and synced to every client (store field name == pref key). */
 export const SHARED_PREFS: readonly string[] = [
   'hiddenSessions',
+  'flaggedSessions',
   'sessionSortTime',
   'pinnedProjects',
   'projectOrder',

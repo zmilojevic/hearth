@@ -3086,6 +3086,10 @@ pre.diff {
 .row.archived .row-title {
   opacity: 0.65;
 }
+.row-flag {
+  flex-shrink: 0;
+  color: var(--ask);
+}
 .row-archived {
   display: inline-flex;
   align-items: center;

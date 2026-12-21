@@ -1,6 +1,6 @@
 import type React from 'react'
 import { Fragment, useCallback, useMemo, useRef, useState, useEffect } from 'react'
-import { Plus, Search, Clock, FolderGit2, FolderPlus, ChevronRight, Pencil, Trash2, GitFork, FolderOpen, Pin, PinOff, MessageSquarePlus, ChevronsDownUp, ChevronsUpDown, XCircle, FolderX, Flame, Snowflake, Check, MessageCircle, GitBranchPlus, Code, SquareTerminal, Smartphone, SlidersHorizontal, Workflow, Archive, ArchiveRestore, StickyNote, ArrowRightLeft, RotateCw } from 'lucide-react'
+import { Plus, Search, Clock, FolderGit2, FolderPlus, ChevronRight, Pencil, Trash2, GitFork, FolderOpen, Pin, PinOff, MessageSquarePlus, ChevronsDownUp, ChevronsUpDown, XCircle, FolderX, Flame, Snowflake, Check, MessageCircle, GitBranchPlus, Code, SquareTerminal, Smartphone, SlidersHorizontal, Workflow, Archive, ArchiveRestore, StickyNote, ArrowRightLeft, RotateCw, Flag, FlagOff } from 'lucide-react'
 import { openFolderInEditor, openTerminalAt } from '../openIn'
 import { useStore, KEEP_WARM_MAX_IDLE_MS, isGeneral, engineFor } from '../store'
 import { EFFORT_LEVELS, type MessageHit, type SessionSummary, type LiveChat, type ModelChoice, type Engine } from '@shared/types'
@@ -144,6 +144,8 @@ export default function Sidebar() {
   const liveRunners = useStore((s) => s.live)
   const warmedAt = useStore((s) => s.warmedAt)
   const setKeepWarm = useStore((s) => s.setKeepWarm)
+  const flaggedSessions = useStore((s) => s.flaggedSessions)
+  const setFlagged = useStore((s) => s.setFlagged)
   const remoteSessions = useStore((s) => s.remoteSessions)
   const remoteStates = useStore((s) => s.remote)
   const setRemote = useStore((s) => s.setRemote)
@@ -200,6 +202,7 @@ export default function Sidebar() {
     // Search ignores the time window; browsing applies it.
     const cutoff = q || recentHours <= 0 ? 0 : Date.now() - recentHours * 3600_000
     const hidden = new Set(hiddenSessions)
+    const flagged = new Set(flaggedSessions)
     const byCwd = new Map<string, Group>()
     const general: Group = { cwd: generalDir, name: 'Chats', sessions: [], latest: 0, pinned: false, general: true }
     for (const dir of pinnedProjects) {
@@ -210,7 +213,7 @@ export default function Sidebar() {
     for (const s of sessions) {
       if (!s.cwd) continue
       if (!showArchived && (hidden.has(s.sessionId) || s.archived)) continue
-      if (s.lastModified < cutoff) continue
+      if (s.lastModified < cutoff && !flagged.has(s.sessionId)) continue
       if (q) {
         const hay = `${s.customTitle ?? ''} ${s.summary ?? ''} ${s.firstPrompt ?? ''} ${s.cwd === generalDir ? '' : `${s.cwd} ${projectNames[s.cwd] ?? ''}`} ${s.sessionId}`.toLowerCase()
         if (!hay.includes(q)) continue
@@ -257,7 +260,7 @@ export default function Sidebar() {
       return b.latest - a.latest
     })
     return q && general.sessions.length === 0 ? projects : [...projects, general]
-  }, [sessions, chats, search, recentHours, pinnedProjects, projectOrder, projectNames, hiddenSessions, showArchived, sessionSortTime, generalDir, sortTime])
+  }, [sessions, chats, search, recentHours, pinnedProjects, projectOrder, projectNames, hiddenSessions, flaggedSessions, showArchived, sessionSortTime, generalDir, sortTime])
   const groups = useMemo(() => allGroups.filter((g) => !g.general), [allGroups])
   // Exit transitions: removed rows / projects stay (leaving) until their collapse animation has run.
   // Full-text hits in message bodies (debounced; stale answers dropped by the sequence number).
@@ -931,6 +934,7 @@ export default function Sidebar() {
                           now={now}
                           compact={g.general}
                           keepWarm={keepWarm.includes(s.sessionId)}
+                          flagged={flaggedSessions.includes(s.sessionId)}
                           remote={remoteSessions.includes(s.sessionId) ? (chat ? (remoteStates[chat.chatId]?.state ?? 'connecting') : 'on') : undefined}
                           warmedAt={warmedAt[s.sessionId]}
                           draggable={!isPhone && !leaving}
@@ -1056,6 +1060,15 @@ export default function Sidebar() {
               <XCircle size={14} /> Close chat
             </button>
           )}
+          <button
+            onClick={() => {
+              setFlagged(menu.s.sessionId, !flaggedSessions.includes(menu.s.sessionId))
+              setMenu(null)
+            }}
+          >
+            {flaggedSessions.includes(menu.s.sessionId) ? <FlagOff size={14} /> : <Flag size={14} />}
+            {flaggedSessions.includes(menu.s.sessionId) ? ' Unflag' : ' Flag'}
+          </button>
           {!isPhone && isClaude(menu.s.engine) && (onDisk.has(menu.s.sessionId) || openBySession[menu.s.sessionId]) && (
             <button
               onClick={() => {
@@ -1532,6 +1545,7 @@ function SessionRow({
   now,
   compact,
   keepWarm,
+  flagged,
   remote,
   warmedAt,
   draggable,
@@ -1561,6 +1575,7 @@ function SessionRow({
   /** Chats section: title line only. */
   compact?: boolean
   keepWarm: boolean
+  flagged?: boolean
   /** Remote Control switched on for this session (state of the live connection, if any). */
   remote?: string
   warmedAt?: number
@@ -1642,6 +1657,7 @@ function SessionRow({
       <div className="row-line">
         {dot !== 'idle' ? <span className={`dot ${dot}`} title={DOT_TITLE[dot]} /> : <span className="dot slot" />}
         <span className="row-title">{title}</span>
+        {flagged && <Flag size={13} fill="currentColor" className="row-flag" aria-label="Flagged"><title>Flagged</title></Flag>}
         {s.engine === 'local' && <span className="engine-chip" title="Runs on a local model">local</span>}
         {archived && compact && <Archive size={11} className="row-archived" aria-label="Archived" />}
         {!busy && <span className="row-time" title="Last response finished">{relativeTime(lastAt)}</span>}
