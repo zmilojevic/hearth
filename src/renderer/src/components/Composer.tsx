@@ -244,7 +244,7 @@ export default function Composer({ chatId }: { chatId: string }) {
     const el = ta.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = Math.min(el.scrollHeight, 260) + 'px'
+    el.style.height = Math.min(el.scrollHeight, isPhone ? 160 : 260) + 'px'
   }, [chat?.draft])
 
   const draft = chat?.draft ?? ''
@@ -692,7 +692,7 @@ export default function Composer({ chatId }: { chatId: string }) {
         <textarea
           ref={ta}
           value={draft}
-          placeholder={busy ? `${codex ? 'Codex' : local ? 'The model' : 'Claude'} is working — Enter queues, ${modLabel('Ctrl+Enter')} sends now, Esc stops` : codex ? 'Message Codex… (Enter to send, paste or drop images)' : local ? 'Message the local model… (Enter to send, paste or drop images)' : general ? 'Message Claude…' : isPhone ? 'Message Claude… (/ for commands, @ for files and agents)' : 'Message Claude… (Enter to send, / for commands, @ for files and agents, paste or drop images)'}
+          placeholder={busy ? (isPhone ? `${codex ? 'Codex' : local ? 'The model' : 'Claude'} is working…` : `${codex ? 'Codex' : local ? 'The model' : 'Claude'} is working — Enter queues, ${modLabel('Ctrl+Enter')} sends now, Esc stops`) : codex ? (isPhone ? 'Message Codex…' : 'Message Codex… (Enter to send, paste or drop images)') : local ? (isPhone ? 'Message the local model…' : 'Message the local model… (Enter to send, paste or drop images)') : general ? 'Message Claude…' : isPhone ? 'Message Claude…' : 'Message Claude… (Enter to send, / for commands, @ for files and agents, paste or drop images)'}
           onChange={(e) => {
             setDraft(chatId, e.target.value)
             setCaret(e.target.selectionStart)
@@ -783,6 +783,7 @@ export default function Composer({ chatId }: { chatId: string }) {
           rows={1}
         />
         <div className="composer-bar">
+          {!isPhone && (
           <Dropdown
             placement="up"
             title="Model"
@@ -820,7 +821,8 @@ export default function Composer({ chatId }: { chatId: string }) {
             })()}
             onChange={(v) => void pickModel(v)}
           />
-          {showEffort && (
+          )}
+          {!isPhone && showEffort && (
             <Dropdown
               placement="up"
               title="Effort"
@@ -839,7 +841,7 @@ export default function Composer({ chatId }: { chatId: string }) {
               onChange={(v) => void setEffort(chatId, v)}
             />
           )}
-          {!general && codex && (
+          {!isPhone && !general && codex && (
             <Dropdown
               placement="up"
               title="Permission mode"
@@ -848,7 +850,7 @@ export default function Composer({ chatId }: { chatId: string }) {
               onChange={(v) => void setMode(chatId, v as CodexMode)}
             />
           )}
-          {!general && !codex && (
+          {!isPhone && !general && !codex && (
             <Dropdown
               placement="up"
               title="Permission mode"

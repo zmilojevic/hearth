@@ -244,9 +244,16 @@ export default function Sidebar() {
     }
     const out = [...byCwd.values()]
     // Newest-created first; a cleared chat's replacement session inherits the old row's
-    // sort time (sessionSortTime), so it keeps its slot.
+    // sort time (sessionSortTime), so it keeps its slot. Flagged chats always come first.
     out.push(general)
-    for (const g of out) g.sessions.sort((a, b) => sortTime(b) - sortTime(a))
+    for (const g of out) {
+      g.sessions.sort((a, b) => {
+        const fa = flagged.has(a.sessionId)
+        const fb = flagged.has(b.sessionId)
+        if (fa !== fb) return fa ? -1 : 1
+        return sortTime(b) - sortTime(a)
+      })
+    }
     // Projects keep their saved order no matter which one was active last; a project
     // seen for the first time goes to the top once and is then frozen in place too.
     const projects = out.filter((g) => !g.general)
@@ -953,6 +960,7 @@ export default function Sidebar() {
                           }}
                           onDragOver={(e) => {
                             if (!rowDrag || rowDrag.cwd !== g.cwd || rowDrag.id === s.sessionId || leaving) return
+                            if (flaggedSessions.includes(rowDrag.id) !== flaggedSessions.includes(s.sessionId)) return
                             e.preventDefault()
                             e.dataTransfer.dropEffect = 'move'
                             const r = e.currentTarget.getBoundingClientRect()
@@ -964,12 +972,14 @@ export default function Sidebar() {
                           }}
                           onDrop={(e) => {
                             if (!rowDrag || rowDrag.cwd !== g.cwd || rowDrag.id === s.sessionId) return
+                            const dragFlagged = flaggedSessions.includes(rowDrag.id)
+                            if (dragFlagged !== flaggedSessions.includes(s.sessionId)) return
                             e.preventDefault()
                             const dragId = rowDrag.id
                             const after = rowDrop?.id === s.sessionId ? rowDrop.after : e.clientY > e.currentTarget.getBoundingClientRect().top + e.currentTarget.getBoundingClientRect().height / 2
                             setRowDrag(null)
                             setRowDrop(null)
-                            const all = bucket.filter((b) => !b.leaving).map((b) => b.item.s)
+                            const all = bucket.filter((b) => !b.leaving && flaggedSessions.includes(b.item.s.sessionId) === dragFlagged).map((b) => b.item.s)
                             const from = all.findIndex((x) => x.sessionId === dragId)
                             if (from < 0) return
                             const list = all.filter((x) => x.sessionId !== dragId)

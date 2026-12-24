@@ -48,11 +48,13 @@ export function observe(all: Record<string, PlanUsage | null>, now = Date.now())
       } else {
         const oldT = s.resetsAt ? Date.parse(s.resetsAt) : NaN
         const newT = row.resetsAt ? Date.parse(row.resetsAt) : NaN
-        if (isFinite(oldT) && isFinite(newT) && newT - oldT > 3_600_000) {
-          // genuine window change: the new window's usage so far counts as today's
-          s.usedToday += pct
+        if ((isFinite(oldT) && isFinite(newT) && newT - oldT > 3_600_000) || pct + 2 < s.startPercent) {
+          // weekly window reset: restart today's budget against the new window
+          s.startPercent = 0
+          s.usedToday = pct
           s.lastPercent = pct
-          s.resetsAt = row.resetsAt
+          s.since = now
+          s.resetsAt = row.resetsAt ?? s.resetsAt
           changed = true
         } else {
           if (pct > s.lastPercent) {
