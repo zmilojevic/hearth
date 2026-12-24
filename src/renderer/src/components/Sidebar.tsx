@@ -2,7 +2,7 @@ import type React from 'react'
 import { Fragment, useCallback, useMemo, useRef, useState, useEffect } from 'react'
 import { Plus, Search, Clock, FolderGit2, FolderPlus, ChevronRight, Pencil, Trash2, GitFork, FolderOpen, Pin, PinOff, MessageSquarePlus, ChevronsDownUp, ChevronsUpDown, XCircle, FolderX, Flame, Snowflake, Check, MessageCircle, GitBranchPlus, Code, SquareTerminal, Smartphone, SlidersHorizontal, Workflow, Archive, ArchiveRestore, StickyNote, ArrowRightLeft, RotateCw, Flag, FlagOff } from 'lucide-react'
 import { openFolderInEditor, openTerminalAt } from '../openIn'
-import { useStore, KEEP_WARM_MAX_IDLE_MS, isGeneral, engineFor } from '../store'
+import { useStore, KEEP_WARM_MAX_IDLE_MS, isGeneral, engineFor, claudeAvailable, codexAvailable } from '../store'
 import { EFFORT_LEVELS, type MessageHit, type SessionSummary, type LiveChat, type ModelChoice, type Engine } from '@shared/types'
 import { latestModels, projectName, projectRoot, worktreeOf, relativeTime, shortPath, modelLabel, defaultContextWindow, fmtTokens, fmtElapsed, isMac, isPhone, isClaude } from '../util'
 import type { Subagent } from '../reduce'
@@ -133,7 +133,7 @@ export default function Sidebar() {
   const [rowDrop, setRowDrop] = useState<{ id: string; after: boolean } | null>(null)
   const setSessionSortTime = useStore((s) => s.setSessionSortTime)
   const newChat = useStore((s) => s.newChat)
-  const codexOn = useStore((s) => !!s.codexStatus?.installed)
+  const codexOn = useStore((s) => codexAvailable(s) && claudeAvailable(s))
   const newGeneralChat = useStore((s) => s.newGeneralChat)
   const localOn = useStore((s) => !!s.localStatus?.available && s.localStatus.models.length > 0)
   const generalDir = useStore((s) => s.generalDir)
@@ -1433,10 +1433,12 @@ function ProjectDefaultsDialog({ cwd, name, onClose }: { cwd: string; name: stri
   const stored = useStore((s) => s.projectDefaults[cwd])
   const lastModel = useStore((s) => s.lastModel)
   const lastCodexModel = useStore((s) => s.lastCodexModel)
-  const codexOn = useStore((s) => !!s.codexStatus?.installed)
+  const codexAvail = useStore(codexAvailable)
+  const claudeAvail = useStore(claudeAvailable)
+  const codexOn = codexAvail && claudeAvail
   const codexModels = useStore((s) => s.codexModels)
   const setProjectDefaults = useStore((s) => s.setProjectDefaults)
-  const [engine, setEngine] = useState<Engine>(stored?.engine === 'codex' && codexOn ? 'codex' : 'claude')
+  const [engine, setEngine] = useState<Engine>(codexAvail && (stored?.engine === 'codex' || !claudeAvail) ? 'codex' : 'claude')
   const [model, setModel] = useState(stored?.model ?? '')
   const [effort, setEffort] = useState(stored?.effort ?? '')
   const [claudeModels, setClaudeModels] = useState<ModelChoice[]>([])

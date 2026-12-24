@@ -488,9 +488,21 @@ export function codexInstalled(): boolean {
   return !!useStore.getState().codexStatus?.installed
 }
 
-/** Engine a new chat in this folder starts with: the project's default (claude unless Codex is installed and chosen). */
+/** Claude can be offered: not known to be logged out ('unknown', e.g. on the phone, counts as available). Usable as a selector. */
+export function claudeAvailable(s: { auth: 'unknown' | 'in' | 'out' } = useStore.getState()): boolean {
+  return s.auth !== 'out'
+}
+
+/** Codex can be offered: installed and not known to be logged out. Usable as a selector. */
+export function codexAvailable(s: { codexStatus?: { installed?: boolean; loggedIn?: boolean } | null } = useStore.getState()): boolean {
+  return !!s.codexStatus?.installed && s.codexStatus.loggedIn !== false
+}
+
+/** Engine a new chat in this folder starts with: the project's default (claude unless Codex is available and chosen, or Claude isn't). */
 export function engineFor(cwd: string): Engine {
-  return useStore.getState().projectDefaults[projectRoot(cwd)]?.engine === 'codex' && codexInstalled() ? 'codex' : 'claude'
+  const st = useStore.getState()
+  if (!codexAvailable(st)) return 'claude'
+  return st.projectDefaults[projectRoot(cwd)]?.engine === 'codex' || !claudeAvailable(st) ? 'codex' : 'claude'
 }
 
 /** Model a new/resumed chat in this folder starts with: the project's default (when it is for this engine), else the last used. */
@@ -835,7 +847,7 @@ export const useStore = create<State>()(
     },
 
     async newChat({ cwd, model: picked, permissionMode, engine: wanted, codexMode: pickedMode, chatId = crypto.randomUUID(), title, background }) {
-      const engine: Engine = (wanted ?? engineFor(cwd)) === 'codex' && codexInstalled() ? 'codex' : 'claude'
+      const engine: Engine = (wanted ?? engineFor(cwd)) === 'codex' && codexAvailable() ? 'codex' : !claudeAvailable() && codexAvailable() ? 'codex' : 'claude'
       const codex = engine === 'codex'
       const codexMode: CodexMode = pickedMode ?? get().lastCodexMode
       const model = picked ?? modelFor(cwd, engine)
@@ -896,7 +908,9 @@ export const useStore = create<State>()(
       const chatId = crypto.randomUUID()
       const { generalDir: cwd, lastMode: permissionMode } = get()
       if (!cwd) return
-      const local = o?.engine === 'local'
+      const st0 = get()
+      const autoLocal = !o?.engine && !claudeAvailable(st0) && !!st0.localStatus?.available && st0.localStatus.models.length > 0
+      const local = o?.engine === 'local' || autoLocal
       const model = local ? (o?.model ?? get().lastLocalModel) || 'default' : get().lastModel
       if (local) {
         void get().checkLocal()

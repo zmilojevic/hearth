@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { FolderOpen, X } from 'lucide-react'
-import { useStore, engineFor } from '../store'
+import { useStore, engineFor, claudeAvailable, codexAvailable } from '../store'
 import { PERMISSION_MODES, CODEX_MODES, type PermissionMode, type CodexMode, type Engine } from '@shared/types'
 import { latestModels, modelLabel, projectName, projectRoot, shortPath } from '../util'
 import Dropdown from './Dropdown'
@@ -21,7 +21,8 @@ export default function NewSessionDialog() {
   const lastModel = useStore((s) => s.lastModel)
   const lastMode = useStore((s) => s.lastMode)
   const newChat = useStore((s) => s.newChat)
-  const codexOn = useStore((s) => !!s.codexStatus?.installed)
+  const codexOn = useStore(codexAvailable)
+  const claudeOn = useStore(claudeAvailable)
   const lastCodexModel = useStore((s) => s.lastCodexModel)
   const lastCodexMode = useStore((s) => s.lastCodexMode)
   const codexModels = useStore((s) => s.codexModels)
@@ -44,11 +45,11 @@ export default function NewSessionDialog() {
   const defaultModel = projDefaults?.model
   const defaultEngine = projDefaults?.engine === 'codex' ? 'codex' : 'claude'
   useEffect(() => {
-    if (defaultEngine === 'codex' && codexOn) setEngine('codex')
+    if (codexOn && (defaultEngine === 'codex' || !claudeOn)) setEngine('codex')
     else setEngine('claude')
     setModel(defaultEngine === 'claude' ? (defaultModel ?? lastModel) : lastModel)
     setCodexModel(defaultEngine === 'codex' ? (defaultModel ?? lastCodexModel) : lastCodexModel)
-  }, [defaultModel, defaultEngine, lastModel, lastCodexModel, codexOn])
+  }, [defaultModel, defaultEngine, lastModel, lastCodexModel, codexOn, claudeOn])
   const codexModelOptions = [
     { value: 'default', label: 'Default (from ~/.codex/config.toml)' },
     ...latestModels(codexModels).map((m) => ({ value: m.value, label: m.displayName, description: m.description })),
@@ -110,7 +111,7 @@ export default function NewSessionDialog() {
           </div>
         )}
 
-        {codexOn && (
+        {codexOn && claudeOn && (
           <div className="field">
             <span>Engine</span>
             <div className="engine-seg" role="group" aria-label="Engine">

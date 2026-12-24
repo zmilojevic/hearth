@@ -5,7 +5,7 @@ import ImageThumb from './ImageThumb'
 import ScheduleButton, { scheduleLabel } from './ScheduleButton'
 import TasksStrip from './TasksStrip'
 import { AgentsMdCard } from './CodexCards'
-import { useStore, isGeneral, codexInstalled } from '../store'
+import { useStore, isGeneral, codexInstalled, claudeAvailable } from '../store'
 import { EFFORT_LEVELS, PERMISSION_MODES, CODEX_MODES, type CodexMode, type PermissionMode, type SlashCommandInfo, type AgentChoice, type ModelChoice, type CommandUsage } from '@shared/types'
 import { latestModels, modelLabel, fmtTokens, modLabel, isPhone, defaultContextWindow, isClaude, projectRoot } from '../util'
 import { dataUrl, readImages, type ImageAttachment } from '../images'
@@ -191,6 +191,7 @@ export default function Composer({ chatId }: { chatId: string }) {
   const codexModels = useStore((s) => s.codexModels)
   const codexLoggedIn = useStore((s) => !!s.codexStatus?.loggedIn)
   const codexReady = useStore((s) => !!s.codexStatus?.installed)
+  const claudeOk = useStore(claudeAvailable)
   const newChat = useStore((s) => s.newChat)
   const lastAt = useStore((s) => (sid ? s.chats[chatId]?.lastResponseAt || s.meta[sid]?.lastAt || 0 : 0))
   const warmedAt = useStore((s) => (sid ? s.warmedAt[sid] ?? 0 : 0))
@@ -542,7 +543,9 @@ export default function Composer({ chatId }: { chatId: string }) {
   const fresh = chat.messages.length === 0 && chat.attachments.length === 0
   // A fresh general chat can start on a local model (and a fresh local chat can go back to Claude).
   const crossLocal = general && fresh && (local || localOn)
-  const crossEngine = !general && chat.messages.length === 0 && chat.attachments.length === 0 && codexReady && codexInstalled() && codexLoggedIn
+  const crossEngine = !general && chat.messages.length === 0 && chat.attachments.length === 0 && codexReady && codexInstalled() && codexLoggedIn && (!codex || claudeOk)
+  // Claude is logged out: a fresh Claude chat drops its own Claude options when GPT / local models are offered instead.
+  const hideOwnClaude = !claudeOk && !codex && !local && (crossEngine || (crossLocal && !local))
   const otherModels = codex
     ? (() => {
         const known = Object.values(useStore.getState().chats).find((c) => c.engine !== 'codex' && c.models.length)?.models
@@ -804,9 +807,9 @@ export default function Composer({ chatId }: { chatId: string }) {
               const sec = (name: string): { section?: string } => (crossEngine || crossLocal ? { section: name } : {})
               const claudeModels = Object.values(useStore.getState().chats).find((c) => isClaude(c.engine) && c.models.length)?.models ?? FALLBACK_MODELS
               return [
-                ...(local ? [] : models.some((m) => m.value === 'default') ? [] : [{ value: 'default', label: 'Default', ...sec(own) }]),
-                ...(local ? models : latestModels(models)).map((m) => ({ value: m.value, label: m.displayName, description: m.description, ...sec(own) })),
-                ...(crossLocal && local
+                ...(local || hideOwnClaude ? [] : models.some((m) => m.value === 'default') ? [] : [{ value: 'default', label: 'Default', ...sec(own) }]),
+                ...(hideOwnClaude ? [] : local ? models : latestModels(models)).map((m) => ({ value: m.value, label: m.displayName, description: m.description, ...sec(own) })),
+                ...(crossLocal && local && claudeOk
                   ? latestModels(claudeModels)
                       .filter((m) => m.value !== 'default')
                       .map((m) => ({ value: `x:${m.value}`, label: m.displayName, description: m.description, section: 'Claude' }))
