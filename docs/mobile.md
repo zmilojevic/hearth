@@ -15,7 +15,7 @@ Remote Control (claude.ai) is not involved.
   URL (default `http://192.168.1.7:47615/`, editable on a load error or via the "Server address" launcher shortcut) and
   pairs once like the browser does (the token lives in the WebView's localStorage). Build: `scripts/build-apk.sh` →
   `~/Downloads/hearth.apk` (debug-signed with `~/.android/debug.keystore`; updates must use the same key).
-  A foreground service for notifications is a later step.
+  It also notifies about chats that wait for an answer (see Alerts).
 
 ## Channels
 
@@ -71,6 +71,28 @@ Renderer:
   starts with `{ type: 'auth', token }`, and nothing else is handled before it succeeds. Devices can be revoked, which
   closes their sockets.
 - Static files are served without auth: they are the open-source UI and hold no data.
+
+## Alerts
+
+A pending permission request, question or plan approval that nobody has answered for 2 minutes becomes an Android
+notification, also when the app is closed. No Firebase: the APK holds its own connection to the desktop.
+
+Desktop: `PhoneAlerts` (`src/main/phoneAlerts.ts`) polls the live runners' pending requests every 5 s (so answering on
+any client, interrupts and closed or crashed chats are all covered) and keeps the ones older than 2 minutes
+(`CCD_PHONE_ALERT_DELAY_MS` overrides it for tests). `MobileServer` serves them at `GET /alerts`
+(`Authorization: Bearer <device token>`, same peer filter) as `application/x-ndjson`: `{"type":"alerts","items":[{id,
+chatId,title,body,at}]}` on connect and on every change (always the full list: an item that is gone means "remove the
+notification"), and `{"type":"ping"}` every 4 minutes. Revoking the device or turning Phone access off ends the stream.
+
+Phone: the web UI hands the token to the shell through `window.HearthAndroid` (`setToken`, `clearToken`,
+`alertsEnabled`, `setAlertsEnabled`, `takePendingChat`; absent in browsers and older APKs). The shell stores it with the
+server address it belongs to (changing the address drops it; app backup is off). `AlertService` is a foreground service
+(type `specialUse`) with a quiet "Hearth alerts on" notification; it reconnects with backoff (5 s to 5 min), on a
+network change, and from a 15 min watchdog alarm when no line arrived for 9 minutes. It stops on 401. `BootReceiver`
+restarts it after a reboot or app update. Each alert notifies once (also across reconnects); nothing is posted while the
+app is in front, and what is still pending is posted when it leaves. Tapping opens that chat if it is still live.
+The app asks once for the notification permission and then for the battery-optimisation exemption (Doze would cut the
+connection). The switch "Alert me when a chat waits for me" in the phone's gear menu is on by default.
 
 ## Wire format
 

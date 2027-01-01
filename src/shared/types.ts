@@ -395,6 +395,14 @@ export interface RemoteEnableInfo {
   branch?: string
 }
 
+/** A recurring cron job (CronCreate) living in a chat's CLI process. */
+export interface ChatSchedule {
+  id: string
+  schedule: string
+  prompt: string
+  nextAt?: number
+}
+
 /** Summary of a live runner in the main process (shared between the desktop window and phone clients). */
 export interface LiveChat {
   chatId: string
@@ -411,6 +419,8 @@ export interface LiveChat {
   odysseusMode?: OdysseusMode
   /** Claude (or Codex, for Codex chats) account the runner was started with. */
   account?: string
+  /** Active recurring jobs only; Claude only. */
+  schedules?: ChatSchedule[]
 }
 
 export interface AttachResult extends LiveChat {
@@ -419,6 +429,17 @@ export interface AttachResult extends LiveChat {
   replay?: unknown[]
   /** Main-thread tool calls that have not returned yet. */
   inFlight?: { id: string; at: number }[]
+}
+
+/** A permission request / question / plan that has waited too long, as sent to the Android app (`GET /alerts`). */
+export interface PhoneAlert {
+  /** `<chatId>:<requestId>` */
+  id: string
+  chatId: string
+  title: string
+  body: string
+  /** First seen pending (ms). */
+  at: number
 }
 
 export interface MobileStatus {

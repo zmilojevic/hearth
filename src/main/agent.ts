@@ -7,6 +7,7 @@ import {
   type SDKUserMessage,
   type SDKMessage,
   type CanUseTool,
+  type StopHookInput,
   type Options,
   type PermissionResult,
   type PermissionUpdate,
@@ -20,11 +21,12 @@ import { CHATS_DIR } from './paths'
 import { claudeExecutable } from './claudeBin'
 import { accountEnv, activeAccount, ensureAccountDir, resolveAccount } from './accounts'
 import type { Runner } from './runnerTypes'
+import { transcriptSchedules } from './sessionMeta'
 import type { CodexPool } from './codex/accounts'
 import { CodexRunner } from './codex/runner'
 import { LocalRunner } from './local/runner'
 import { OdysseusRunner } from './odysseus/runner'
-import type { StartChatOptions, LiveChat, AttachResult, PermissionRequest, PermissionResponse, PermissionMode, ModelChoice, EffortLevel, SlashCommandInfo, AgentChoice, UserContent, McpServerInfo, McpAuthResult, RewindFilesResult } from '../shared/types'
+import type { StartChatOptions, LiveChat, AttachResult, PermissionRequest, PermissionResponse, PermissionMode, ModelChoice, EffortLevel, SlashCommandInfo, AgentChoice, UserContent, McpServerInfo, McpAuthResult, RewindFilesResult, ChatSchedule } from '../shared/types'
 
 /** Minimal push-based async iterable used as the streaming prompt. */
 class PushQueue<T> implements AsyncIterable<T> {
@@ -112,6 +114,10 @@ export class ChatRunner implements Runner {
   private taskLog = new Map<string, any[]>()
   private lastBgTasks: any = null
   private inFlight = new Map<string, number>()
+  /** Recurring cron jobs living in the CLI process. */
+  private schedules: ChatSchedule[] = []
+  /** A Stop hook has reported the live job list (it wins over the transcript seed). */
+  private schedulesReported = false
   private startTimer: ReturnType<typeof setTimeout> | undefined
   /** Remote-control tap; set by RemoteBridge.enable. */
   remote: RemoteHooks | null = null
@@ -155,7 +161,14 @@ export class ChatRunner implements Runner {
       permissionMode: this.lastMode,
       holders: this.holders.size,
       account: this.account,
+      ...(this.schedules.length ? { schedules: this.schedules } : {}),
     }
+  }
+
+  private setSchedules(list: ChatSchedule[]): void {
+    if (JSON.stringify(list) === JSON.stringify(this.schedules)) return
+    this.schedules = list
+    this.onChange()
   }
 
   attachInfo(): AttachResult {
@@ -292,6 +305,31 @@ export class ChatRunner implements Runner {
       // Lets "Edit from here" restore the files Claude changed (Edit/Write tools; not Bash side effects).
       enableFileCheckpointing: true,
       canUseTool,
+      // The Stop hook carries the exact list of cron jobs alive after each turn.
+      hooks: {
+        Stop: [
+          {
+            hooks: [
+              async (input) => {
+                try {
+                  const crons = (input as StopHookInput).session_crons as (NonNullable<StopHookInput['session_crons']>[number] & { next_fire_at?: number })[] | undefined
+                  if (crons) {
+                    this.schedulesReported = true
+                    this.setSchedules(
+                      crons
+                        .filter((c) => c.recurring)
+                        .map((c) => ({ id: c.id, schedule: c.schedule, prompt: c.prompt, ...(c.next_fire_at ? { nextAt: c.next_fire_at } : {}) })),
+                    )
+                  }
+                } catch (e) {
+                  this.log(`schedules: ${e instanceof Error ? e.message : String(e)}`)
+                }
+                return {}
+              },
+            ],
+          },
+        ],
+      },
       abortController: this.abort,
       systemPrompt: this.opts.appendSystemPrompt?.trim()
         ? { type: 'preset', preset: 'claude_code', append: this.opts.appendSystemPrompt.trim() }
@@ -336,6 +374,12 @@ export class ChatRunner implements Runner {
       if (!this.closed && this.status === 'starting') this.setStatus('idle')
     }, 1500)
     this.startTimer.unref?.()
+    // Resuming restores the session's cron jobs, but no hook fires until the next turn: seed from the transcript.
+    if (this.opts.resume && !this.opts.fork && this.opts.cwd !== CHATS_DIR) {
+      void transcriptSchedules(this.opts.resume, this.opts.cwd).then((list) => {
+        if (!this.schedulesReported && !this.exited && !this.closed) this.setSchedules(list)
+      })
+    }
     void this.loop()
   }
 
@@ -716,6 +760,13 @@ export class RunnerRegistry {
 
   list(): LiveChat[] {
     return [...this.runners.values()].filter((r) => !r.exited).map((r) => r.summary())
+  }
+
+  /** Pending permission requests of every live chat that has any (phone alerts). */
+  pendingAll(): { summary: LiveChat; pending: PermissionRequest[] }[] {
+    return [...this.runners.values()]
+      .filter((r) => !r.exited && r.pendingRequests().length > 0)
+      .map((r) => ({ summary: r.summary(), pending: r.pendingRequests() }))
   }
 
   attach(chatId: string, client: string): AttachResult | null {

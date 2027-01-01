@@ -9,6 +9,7 @@ import { RATE_LIMIT, accountLabel, pickAutoSwitchAccount } from './accounts'
 import { playChime } from './sound'
 import { handoffText } from './handoff'
 import { SHARED_PREFS } from '../../shared/channels'
+import { clip120, permissionText } from '../../shared/permissionText'
 import { ensureTerminal, disposeTerminal, terminalExited, whenTerminalReady, pasteToTerminal, focusTerminal } from './terminals'
 
 /** Working copy of a workflow in the designer (`file` null = not saved yet); `savedKey` is the snapshot the dirty marker compares against. */
@@ -178,6 +179,8 @@ interface State {
   flaggedSessions: string[]
   /** Sidebar lists archived chats too (cleared with /clear, archived in Codex). Per device. */
   showArchived: boolean
+  /** Project roots whose chats with a recurring schedule are listed (per device). */
+  shownSchedules: string[]
   /** Sidebar sort-time override for a session that replaced a cleared one (keeps the row's slot). */
   sessionSortTime: Record<string, number>
   /** Session ids whose prompt cache is kept warm while idle. */
@@ -365,6 +368,7 @@ interface State {
   setSearch(q: string): void
   setRecentHours(h: number): void
   setShowArchived(v: boolean): void
+  toggleShownSchedules(root: string): void
   /** Bring an archived chat back (Claude: drop it from hiddenSessions; Codex: thread/unarchive). */
   unarchiveSession(sessionId: string): Promise<void>
   toggleChanges(): void
@@ -591,6 +595,7 @@ export const useStore = create<State>()(
     hiddenSessions: prefs.get<string[]>('hiddenSessions', []),
     flaggedSessions: prefs.get<string[]>('flaggedSessions', []),
     showArchived: prefs.get<boolean>('showArchived', false),
+    shownSchedules: prefs.get<string[]>('shownSchedules', []),
     sessionSortTime: prefs.get<Record<string, number>>('sessionSortTime', {}),
     keepWarm: prefs.get<string[]>('keepWarm', []),
     remoteSessions: prefs.get<string[]>('remoteSessions', []),
@@ -1745,6 +1750,13 @@ export const useStore = create<State>()(
       })
     },
 
+    toggleShownSchedules(root) {
+      set((s) => {
+        s.shownSchedules = s.shownSchedules.includes(root) ? s.shownSchedules.filter((d) => d !== root) : [...s.shownSchedules, root]
+        prefs.set('shownSchedules', s.shownSchedules)
+      })
+    },
+
     async unarchiveSession(sessionId) {
       const st = get()
       const row = st.sessions.find((x) => x.sessionId === sessionId)
@@ -2047,6 +2059,8 @@ export const useStore = create<State>()(
         prefs.set('projectDefaults', s.projectDefaults)
         delete s.projectNotes[cwd]
         prefs.set('projectNotes', s.projectNotes)
+        s.shownSchedules = s.shownSchedules.filter((d) => d !== cwd)
+        prefs.set('shownSchedules', s.shownSchedules)
       })
     },
 
@@ -2195,6 +2209,15 @@ async function attachLive(chatId: string, o: { background: boolean; title?: stri
   })
   refreshAfterStart(chatId)
   return true
+}
+
+/** Phone: opens the chat of a tapped alert notification (APK only); does nothing when it is no longer live. */
+export async function openPendingChat(): Promise<void> {
+  const chatId = window.HearthAndroid?.takePendingChat()
+  if (!chatId) return
+  if (useStore.getState().chats[chatId]) return useStore.getState().activate(chatId)
+  const live = await window.desktop.liveChats().catch(() => [] as LiveChat[])
+  if (live.some((l) => l.chatId === chatId)) await attachLive(chatId, { background: false })
 }
 
 /** Desktop: a chat started elsewhere (the phone) shows up in the background, once per chatId. */
@@ -2436,19 +2459,6 @@ function lastAssistantText(c: Chat): string {
     }
   }
   return ''
-}
-
-function clip120(s: string): string {
-  const t = s.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim()
-  return t.length > 120 ? t.slice(0, 117) + '…' : t
-}
-
-function permissionText(req: PermissionRequest, who = 'Claude'): string {
-  if (req.toolName === 'AskUserQuestion') return `${who} has a question`
-  const i = req.input as Record<string, unknown>
-  if (req.toolName === 'Bash' && typeof i.command === 'string') return clip120(`${who} wants to run ${i.command.split('\n')[0]}`)
-  const target = i.file_path ?? i.url ?? i.pattern
-  return clip120(`${who} wants to use ${req.toolName}${typeof target === 'string' ? ` on ${target}` : ''}`)
 }
 
 const stillWorking = chatStillWorking

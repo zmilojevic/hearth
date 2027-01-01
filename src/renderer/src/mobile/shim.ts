@@ -113,6 +113,7 @@ function connectOnce(): Promise<{ platform: string; deviceId: string }> {
         if (!hello) reject(Object.assign(new Error('Unauthorized'), { code: 4401 }))
         else {
           localStorage.removeItem('ccd.mobile.token')
+          window.HearthAndroid?.clearToken()
           location.reload()
         }
         return

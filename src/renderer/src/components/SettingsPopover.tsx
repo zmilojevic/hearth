@@ -121,6 +121,7 @@ export default function SettingsPopover() {
   const [open, setOpen] = useState(false)
   const [mobile, setMobile] = useState<MobileStatus | null>(null)
   const [pairing, setPairing] = useState(false)
+  const [alerts, setAlerts] = useState(() => window.HearthAndroid?.alertsEnabled() ?? false)
   const root = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -175,6 +176,26 @@ export default function SettingsPopover() {
               title="Theme"
             />
           </div>
+          {isPhone && window.HearthAndroid && (
+            <label className="toggle-row">
+              <span className="toggle-text">
+                <span>Alert me when a chat waits for me</span>
+                <span className="muted small">After 2 minutes without an answer</span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={alerts}
+                className={`switch ${alerts ? 'on' : ''}`}
+                onClick={() => {
+                  window.HearthAndroid?.setAlertsEnabled(!alerts)
+                  setAlerts(!alerts)
+                }}
+              >
+                <span className="knob" />
+              </button>
+            </label>
+          )}
           {!isPhone && (
             <>
           <AccountsSection />

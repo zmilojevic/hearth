@@ -1,10 +1,12 @@
 package com.zmilojevic.hearth;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -12,14 +14,18 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Message;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.provider.MediaStore;
 import java.io.File;
+import java.util.concurrent.atomic.AtomicReference;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -39,6 +45,8 @@ public class MainActivity extends Activity {
     private static final String ACTION_SETTINGS = "com.zmilojevic.hearth.SETTINGS";
     private static final int REQ_FILE = 1;
     private static final int REQ_CAMERA = 2;
+    private static final int REQ_NOTIFICATIONS = 3;
+    static final String EXTRA_CHAT_ID = "chatId";
     private static final int BG = Color.parseColor("#1b1a17");
     private static final int FG = Color.parseColor("#d8d4cc");
     private static final int MUTED = Color.parseColor("#8d887e");
@@ -54,6 +62,12 @@ public class MainActivity extends Activity {
     private Uri pendingPhoto;
     private SharedPreferences prefs;
     private OnBackInvokedCallback backCallback;
+    /** Chat of a tapped alert, until the page takes it. */
+    private final AtomicReference<String> pendingChat = new AtomicReference<>("");
+    private boolean pageLoaded;
+    /** A notification permission dialog is open; the battery prompt waits for it. */
+    private boolean askingNotifications;
+    private boolean askingByHand;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -89,6 +103,12 @@ public class MainActivity extends Activity {
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
         }
 
+        // A restored or from-recents intent must not reopen an old alert.
+        if (savedInstanceState == null
+                && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            takeChatExtra(getIntent());
+        }
+
         if (ACTION_SETTINGS.equals(getIntent().getAction())) {
             showSettings(null);
         } else {
@@ -101,6 +121,105 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         if (ACTION_SETTINGS.equals(intent.getAction())) showSettings(null);
+        if (takeChatExtra(intent) && pageLoaded) {
+            webView.evaluateJavascript("window.dispatchEvent(new Event('hearth:openChat'))", null);
+        }
+    }
+
+    private boolean takeChatExtra(Intent intent) {
+        String chatId = intent.getStringExtra(EXTRA_CHAT_ID);
+        if (chatId == null) return false;
+        pendingChat.set(chatId);
+        return true;
+    }
+
+    // ---- alerts
+
+    /** window.HearthAndroid. Called on a WebView thread. */
+    private final class Bridge {
+        @JavascriptInterface
+        public void setToken(String token) {
+            onPage(() -> {
+                if (token == null || token.isEmpty()) return;
+                prefs.edit().putString("token", token).putString("tokenUrl", serverUrl()).apply();
+                ensureAlerts(false);
+            });
+        }
+
+        @JavascriptInterface
+        public void clearToken() {
+            onPage(MainActivity.this::dropToken);
+        }
+
+        @JavascriptInterface
+        public boolean alertsEnabled() {
+            return AlertService.enabled(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void setAlertsEnabled(boolean on) {
+            prefs.edit().putBoolean("alerts", on).apply();
+            onPage(() -> {
+                if (on) ensureAlerts(true);
+                else AlertService.stop(MainActivity.this);
+            });
+        }
+
+        @JavascriptInterface
+        public String takePendingChat() {
+            return pendingChat.getAndSet("");
+        }
+
+        /** Runs on the main thread, and only while the page shown is the configured server's. */
+        private void onPage(Runnable r) {
+            runOnUiThread(() -> {
+                String url = webView.getUrl();
+                if (url != null && sameOrigin(url)) r.run();
+            });
+        }
+    }
+
+    private void dropToken() {
+        prefs.edit().remove("token").remove("tokenUrl").apply();
+        AlertService.stop(this);
+    }
+
+    /**
+     * Starts the alert service, asking first for what it needs, one dialog at a time: notifications, then the
+     * battery exemption (Doze cuts the network otherwise). Each is asked once unless the switch was used by hand.
+     */
+    private void ensureAlerts(boolean byHand) {
+        if (!AlertService.enabled(this) || prefs.getString("token", null) == null || askingNotifications) return;
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && (byHand || !prefs.getBoolean("askedNotifications", false))) {
+            prefs.edit().putBoolean("askedNotifications", true).apply();
+            askingNotifications = true;
+            askingByHand = byHand;
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFICATIONS);
+            return;
+        }
+        startAlerts(byHand);
+    }
+
+    private void startAlerts(boolean byHand) {
+        AlertService.start(this);
+        if (getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())) return;
+        if (!byHand && prefs.getBoolean("askedBattery", false)) return;
+        prefs.edit().putBoolean("askedBattery", true).apply();
+        try {
+            startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (ActivityNotFoundException ignored) {
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_NOTIFICATIONS) return;
+        askingNotifications = false;
+        if (AlertService.enabled(this) && prefs.getString("token", null) != null) startAlerts(askingByHand);
     }
 
     private String serverUrl() {
@@ -145,6 +264,7 @@ public class MainActivity extends Activity {
         s.setDatabaseEnabled(true);
         s.setSupportMultipleWindows(true);
         s.setJavaScriptCanOpenWindowsAutomatically(true);
+        webView.addJavascriptInterface(new Bridge(), "HearthAndroid");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -158,6 +278,12 @@ public class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 // a successful navigation hides a previous error screen
+                pageLoaded = false;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                pageLoaded = true;
             }
 
             @Override
@@ -326,6 +452,8 @@ public class MainActivity extends Activity {
         Button save = styledButton("Save & connect", ACCENT);
         save.setOnClickListener(v -> {
             String url = normalize(address.getText().toString());
+            // The token belongs to the server it was issued by.
+            if (!url.equals(serverUrl())) dropToken();
             prefs.edit().putString("url", url).apply();
             settings.setVisibility(View.GONE);
             webView.loadUrl(url);
@@ -380,11 +508,14 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         webView.onResume();
+        AlertService.setActivityResumed(true);
+        AlertService.start(this);
     }
 
     @Override
     protected void onPause() {
         webView.onPause();
+        AlertService.setActivityResumed(false);
         super.onPause();
     }
 

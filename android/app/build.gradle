@@ -10,7 +10,7 @@ android {
         applicationId 'com.zmilojevic.hearth'
         minSdk 30
         targetSdk 36
-        versionCode 12
+        versionCode 13
         versionName '0.8.0'
     }
 

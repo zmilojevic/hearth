@@ -78,9 +78,11 @@ async function main(): Promise<void> {
     } catch (e) {
       if ((e as { code?: number }).code !== 4401) throw e
       localStorage.removeItem(KEY)
+      window.HearthAndroid?.clearToken()
       token = null
     }
   }
+  window.HearthAndroid?.setToken(token!)
   installDesktop(hello.platform)
   await import('../main')
 }

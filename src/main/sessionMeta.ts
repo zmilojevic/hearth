@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import type { SessionMeta } from '../shared/types'
+import type { ChatSchedule, SessionMeta } from '../shared/types'
 
 const TAIL_BYTES = 512 * 1024
 const cache = new Map<string, { mtimeMs: number; meta: SessionMeta }>()
@@ -160,4 +160,43 @@ export async function rewindPoint(sessionId: string, cwd: string, userUuid: stri
     /* no transcript */
   }
   return null
+}
+
+/**
+ * Recurring cron jobs a transcript still has: CronCreate calls minus CronDelete and expired ones (durable jobs are
+ * left out). Seeds a resumed chat until its first Stop hook reports the live list. Never throws.
+ */
+export async function transcriptSchedules(sessionId: string, cwd: string): Promise<ChatSchedule[]> {
+  try {
+    const calls = new Map<string, { cron: string; prompt: string }>() // CronCreate tool_use id -> input
+    const jobs = new Map<string, ChatSchedule>()
+    const now = Date.now()
+    const rl = createInterface({ input: createReadStream(transcriptPath(sessionId, cwd), { encoding: 'utf8' }), crlfDelay: Infinity })
+    for await (const line of rl) {
+      if (!line.includes('Cron') && !line.includes('"humanSchedule"')) continue
+      let e: any
+      try {
+        e = JSON.parse(line)
+      } catch {
+        continue
+      }
+      const content = e?.message?.content
+      if (e.isSidechain || !Array.isArray(content)) continue
+      for (const b of content) {
+        if (e.type === 'assistant' && b?.type === 'tool_use') {
+          if (b.name === 'CronCreate') calls.set(b.id, { cron: String(b.input?.cron ?? ''), prompt: String(b.input?.prompt ?? '') })
+          else if (b.name === 'CronDelete') jobs.delete(b.input?.id)
+        } else if (e.type === 'user' && b?.type === 'tool_result' && !b.is_error) {
+          const call = calls.get(b.tool_use_id)
+          const r = e.toolUseResult
+          if (!call || typeof r?.id !== 'string' || r.recurring !== true || r.durable) continue
+          if (r.maxAgeMs && Date.parse(e.timestamp) + r.maxAgeMs <= now) continue
+          jobs.set(r.id, { id: r.id, schedule: call.cron, prompt: call.prompt, ...(r.nextFireAt > now ? { nextAt: r.nextFireAt } : {}) })
+        }
+      }
+    }
+    return [...jobs.values()]
+  } catch {
+    return []
+  }
 }

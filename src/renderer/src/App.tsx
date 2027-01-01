@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { useStore, wireEvents, isGeneral, syncSharedPrefs } from './store'
+import { useStore, wireEvents, isGeneral, syncSharedPrefs, openPendingChat } from './store'
 import Sidebar from './components/Sidebar'
 import TopBar from './components/TopBar'
 import ChatView from './components/ChatView'
@@ -21,6 +21,9 @@ import AwayCard from './components/AwayCard'
 import WorkflowsView from './components/workflows/WorkflowsView'
 import { initTerminals, focusTerminal, terminalHasFocus, setTerminalEscapeHandler } from './terminals'
 import { isPhone, projectRoot } from './util'
+
+/** Phone: set once sessions are loaded, before that a tapped notification stays pending in the Android app. */
+let started = false
 
 /** Fixed pill while the phone's socket to the desktop is down. */
 function ReconnectPill() {
@@ -98,7 +101,20 @@ export default function App() {
       .then(syncSharedPrefs)
       .then(loadSessions)
       .then(restoreTabs)
+      .then(() => {
+        started = true
+        if (isPhone) return openPendingChat()
+      })
   }, [loadSessions, restoreTabs])
+
+  useEffect(() => {
+    if (!isPhone) return
+    const open = (): void => {
+      if (started) void openPendingChat()
+    }
+    window.addEventListener('hearth:openChat', open)
+    return () => window.removeEventListener('hearth:openChat', open)
+  }, [])
 
   // Update notice: first look 15 s after startup, then every 6 h (the main process caches answers for 6 h too).
   useEffect(() => {

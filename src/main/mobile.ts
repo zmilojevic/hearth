@@ -8,7 +8,7 @@ import { extname, join, resolve, sep } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { dispatch } from './ipc'
 import { PHONE_BLOCKED, DESKTOP_ONLY_EVENTS } from '../shared/channels'
-import type { MobileStatus, PairInfo } from '../shared/types'
+import type { MobileStatus, PairInfo, PhoneAlert } from '../shared/types'
 
 interface Device {
   id: string
@@ -32,6 +32,8 @@ interface Conn {
 const DEFAULT_PORT = 47615
 const PAIR_TTL_MS = 5 * 60_000
 const MAX_BUFFERED = 8 * 1024 * 1024
+// Rare on purpose: every line wakes a sleeping phone.
+const ALERT_PING_MS = 4 * 60_000
 // No 0/O/1/I/L.
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
 
@@ -85,6 +87,10 @@ export class MobileServer {
   private pairing: { code: string; expiresAt: number; fails: number } | null = null
   private lastPersist = 0
   private pingTimer: ReturnType<typeof setInterval> | undefined
+  private alerts: PhoneAlert[] = []
+  /** Open GET /alerts streams -> device id. */
+  private alertStreams = new Map<ServerResponse, string>()
+  private alertTimer: ReturnType<typeof setInterval> | undefined
   private readonly file = join(app.getPath('userData'), 'mobile.json')
   private readonly webRoot = resolve(join(import.meta.dirname, '../renderer'))
 
@@ -173,6 +179,8 @@ export class MobileServer {
     })
     this.pingTimer = setInterval(() => this.pingAll(), 30_000)
     this.pingTimer.unref?.()
+    this.alertTimer = setInterval(() => this.writeAlertStreams({ type: 'ping' }), ALERT_PING_MS)
+    this.alertTimer.unref?.()
     return new Promise<void>((done) => {
       server.once('error', (e: NodeJS.ErrnoException) => {
         this.error = `${e.code ?? 'error'}: ${e.message}`
@@ -193,6 +201,10 @@ export class MobileServer {
   private teardown(): void {
     clearInterval(this.pingTimer)
     this.pingTimer = undefined
+    clearInterval(this.alertTimer)
+    this.alertTimer = undefined
+    for (const res of this.alertStreams.keys()) res.end()
+    this.alertStreams.clear()
     for (const [ws, c] of this.conns) {
       clearTimeout(c.authTimer)
       try {
@@ -227,6 +239,7 @@ export class MobileServer {
       res.writeHead(405).end()
       return
     }
+    if ((req.url ?? '').split('?')[0] === '/alerts') return this.onAlerts(req, res)
     try {
       let rel = decodeURIComponent((req.url ?? '/').split('?')[0].split('#')[0])
       if (rel === '/' || rel === '') rel = '/mobile.html'
@@ -247,6 +260,42 @@ export class MobileServer {
       if (!res.headersSent) res.writeHead(404).end('Not found')
       else res.end()
     }
+  }
+
+  // ---- alerts (the Android app's background service)
+
+  /** Whether anyone could receive alerts. */
+  wantsAlerts(): boolean {
+    return this.running && this.settings.devices.length > 0
+  }
+
+  publishAlerts(items: PhoneAlert[]): void {
+    this.alerts = items
+    this.writeAlertStreams({ type: 'alerts', items })
+  }
+
+  private writeAlertStreams(msg: unknown): void {
+    const line = JSON.stringify(msg) + '\n'
+    for (const res of this.alertStreams.keys()) {
+      if (res.writableLength > MAX_BUFFERED) res.destroy()
+      else res.write(line)
+    }
+  }
+
+  /** NDJSON stream: the full list of alerts on connect and on every change, plus pings. */
+  private onAlerts(req: IncomingMessage, res: ServerResponse): void {
+    const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1]
+    const h = token ? sha256(token) : ''
+    const dev = this.settings.devices.find((d) => d.tokenHash === h)
+    if (!dev) return void res.writeHead(401).end('Unauthorized')
+    if (req.method !== 'GET') return void res.writeHead(405).end()
+    dev.lastSeen = Date.now()
+    if (Date.now() - this.lastPersist > 60_000) void this.persist()
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' })
+    res.write(JSON.stringify({ type: 'alerts', items: this.alerts }) + '\n')
+    this.alertStreams.set(res, dev.id)
+    res.on('close', () => this.alertStreams.delete(res))
+    res.on('error', () => this.alertStreams.delete(res))
   }
 
   // ---- WebSocket
@@ -392,6 +441,11 @@ export class MobileServer {
     this.settings.devices = this.settings.devices.filter((d) => d.id !== id)
     void this.persist()
     for (const [ws, c] of this.conns) if (c.deviceId === id) ws.close(4401)
+    for (const [res, deviceId] of this.alertStreams) {
+      if (deviceId !== id) continue
+      this.alertStreams.delete(res)
+      res.end()
+    }
     this.changed()
     return this.status()
   }

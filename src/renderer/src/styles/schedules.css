@@ -1,0 +1,37 @@
+/* Chats with a recurring (cron) schedule: project header badge and row mark. */
+.group-sched {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 18px;
+  margin: -3px 0;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  cursor: pointer;
+}
+.group-sched:hover {
+  color: var(--text-2);
+}
+.group-sched.on {
+  border-color: var(--accent-muted);
+}
+.group-sched:focus-visible {
+  outline: 1px solid var(--accent-muted);
+  outline-offset: 0;
+}
+.row-sched {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+[data-client='mobile'] .group-sched {
+  min-width: 40px;
+  height: 30px;
+  margin: -6px 0;
+}

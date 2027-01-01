@@ -1,6 +1,6 @@
 import type React from 'react'
 import { Fragment, useCallback, useMemo, useRef, useState, useEffect } from 'react'
-import { Plus, Search, Clock, FolderGit2, FolderPlus, ChevronRight, Pencil, Trash2, GitFork, FolderOpen, Pin, PinOff, MessageSquarePlus, ChevronsDownUp, ChevronsUpDown, XCircle, FolderX, Flame, Snowflake, Check, MessageCircle, GitBranchPlus, Code, SquareTerminal, Smartphone, SlidersHorizontal, Workflow, Archive, ArchiveRestore, StickyNote, ArrowRightLeft, RotateCw, Flag, FlagOff } from 'lucide-react'
+import { Plus, Search, Clock, FolderGit2, FolderPlus, ChevronRight, Pencil, Trash2, GitFork, FolderOpen, Pin, PinOff, MessageSquarePlus, ChevronsDownUp, ChevronsUpDown, XCircle, FolderX, Flame, Snowflake, Check, MessageCircle, GitBranchPlus, Code, SquareTerminal, Smartphone, SlidersHorizontal, Workflow, Archive, ArchiveRestore, StickyNote, ArrowRightLeft, RotateCw, Flag, FlagOff, CalendarClock } from 'lucide-react'
 import { openFolderInEditor, openTerminalAt } from '../openIn'
 import { useStore, KEEP_WARM_MAX_IDLE_MS, isGeneral, engineFor, claudeAvailable, codexAvailable } from '../store'
 import { EFFORT_LEVELS, type MessageHit, type SessionSummary, type LiveChat, type ModelChoice, type Engine } from '@shared/types'
@@ -34,6 +34,8 @@ interface Group {
   sessions: SessionSummary[]
   latest: number
   pinned: boolean
+  /** All chats of the project with a recurring schedule, whether listed in `sessions` or hidden. */
+  scheduled: SessionSummary[]
   /** The "Chats" section: general conversations, listed after all projects. */
   general?: boolean
 }
@@ -103,6 +105,11 @@ export default function Sidebar() {
   const showArchived = useStore((s) => s.showArchived)
   const setShowArchived = useStore((s) => s.setShowArchived)
   const unarchiveSession = useStore((s) => s.unarchiveSession)
+  const shownSchedules = useStore((s) => s.shownSchedules)
+  const toggleShownSchedules = useStore((s) => s.toggleShownSchedules)
+  // A string, so the list is only rebuilt when the set of scheduled sessions changes.
+  const scheduledKey = useStore((s) => Object.keys(s.live).filter((id) => s.live[id].schedules?.length).sort().join(' '))
+  const activeSessionId = useStore((s) => (s.activeChatId ? s.chats[s.activeChatId]?.sessionId : undefined))
   const search = useStore((s) => s.search)
   const setSearch = useStore((s) => s.setSearch)
   const recentHours = useStore((s) => s.recentHours)
@@ -204,29 +211,41 @@ export default function Sidebar() {
     const cutoff = q || recentHours <= 0 ? 0 : Date.now() - recentHours * 3600_000
     const hidden = new Set(hiddenSessions)
     const flagged = new Set(flaggedSessions)
+    const scheduledIds = new Set(scheduledKey.split(' ').filter(Boolean))
+    const schedulesShown = new Set(shownSchedules)
+    const isScheduled = (id: string, cwd: string): boolean => scheduledIds.has(id) && cwd !== generalDir && !hidden.has(id)
     const byCwd = new Map<string, Group>()
-    const general: Group = { cwd: generalDir, name: 'Chats', sessions: [], latest: 0, pinned: false, general: true }
+    const general: Group = { cwd: generalDir, name: 'Chats', sessions: [], latest: 0, pinned: false, scheduled: [], general: true }
+    // Scheduled chats are counted on their project but only listed on demand (or when searched, flagged or open).
+    const add = (s: SessionSummary, cwd: string, scheduled: boolean): void => {
+      const root = projectRoot(cwd)
+      let g = cwd === generalDir ? general : byCwd.get(root)
+      if (!g) {
+        g = { cwd: root, name: projectName(projectNames, root), sessions: [], latest: 0, pinned: false, scheduled: [] }
+        byCwd.set(root, g)
+      }
+      if (scheduled) {
+        g.scheduled.push(s)
+        if (!q && !schedulesShown.has(root) && !flagged.has(s.sessionId) && s.sessionId !== activeSessionId) return
+      }
+      g.sessions.push(s)
+      g.latest = Math.max(g.latest, s.lastModified)
+    }
     for (const dir of pinnedProjects) {
       if (dir === generalDir) continue
       if (q && !`${dir} ${projectNames[dir] ?? ''}`.toLowerCase().includes(q)) continue
-      byCwd.set(dir, { cwd: dir, name: projectName(projectNames, dir), sessions: [], latest: 0, pinned: true })
+      byCwd.set(dir, { cwd: dir, name: projectName(projectNames, dir), sessions: [], latest: 0, pinned: true, scheduled: [] })
     }
     for (const s of sessions) {
       if (!s.cwd) continue
       if (!showArchived && (hidden.has(s.sessionId) || s.archived)) continue
-      if (s.lastModified < cutoff && !flagged.has(s.sessionId)) continue
+      const scheduled = !s.archived && isScheduled(s.sessionId, s.cwd)
+      if (s.lastModified < cutoff && !flagged.has(s.sessionId) && !scheduled) continue
       if (q) {
         const hay = `${s.customTitle ?? ''} ${s.summary ?? ''} ${s.firstPrompt ?? ''} ${s.cwd === generalDir ? '' : `${s.cwd} ${projectNames[s.cwd] ?? ''}`} ${s.sessionId}`.toLowerCase()
         if (!hay.includes(q)) continue
       }
-      const root = projectRoot(s.cwd)
-      let g = s.cwd === generalDir ? general : byCwd.get(root)
-      if (!g) {
-        g = { cwd: root, name: projectName(projectNames, root), sessions: [], latest: 0, pinned: false }
-        byCwd.set(root, g)
-      }
-      g.sessions.push(s)
-      g.latest = Math.max(g.latest, s.lastModified)
+      add(s, s.cwd, scheduled)
     }
     // Open chats whose transcript is not on disk yet (new, cleared, forked) get a placeholder row.
     const known = new Set(sessions.map((s) => s.sessionId))
@@ -234,14 +253,7 @@ export default function Sidebar() {
       if (!c.sessionId || c.closed || known.has(c.sessionId) || hidden.has(c.sessionId)) continue
       if (q && !`${c.title} ${c.cwd === generalDir ? '' : `${c.cwd} ${projectNames[c.cwd] ?? ''}`} ${c.sessionId}`.toLowerCase().includes(q)) continue
       const s: SessionSummary = { sessionId: c.sessionId, summary: c.title, lastModified: c.createdAt ?? 0, createdAt: c.createdAt, cwd: c.cwd, ...(isClaude(c.engine) ? {} : { engine: c.engine }) }
-      const root = projectRoot(c.cwd)
-      let g = c.cwd === generalDir ? general : byCwd.get(root)
-      if (!g) {
-        g = { cwd: root, name: projectName(projectNames, root), sessions: [], latest: 0, pinned: false }
-        byCwd.set(root, g)
-      }
-      g.sessions.push(s)
-      g.latest = Math.max(g.latest, s.lastModified)
+      add(s, c.cwd, isScheduled(c.sessionId, c.cwd))
     }
     const out = [...byCwd.values()]
     // Newest-created first; a cleared chat's replacement session inherits the old row's
@@ -268,7 +280,7 @@ export default function Sidebar() {
       return b.latest - a.latest
     })
     return q && general.sessions.length === 0 ? projects : [...projects, general]
-  }, [sessions, chats, search, recentHours, pinnedProjects, projectOrder, projectNames, hiddenSessions, flaggedSessions, showArchived, sessionSortTime, generalDir, sortTime])
+  }, [sessions, chats, search, recentHours, pinnedProjects, projectOrder, projectNames, hiddenSessions, flaggedSessions, showArchived, sessionSortTime, generalDir, sortTime, scheduledKey, shownSchedules, activeSessionId])
   const groups = useMemo(() => allGroups.filter((g) => !g.general), [allGroups])
   // Exit transitions: removed rows / projects stay (leaving) until their collapse animation has run.
   // Full-text hits in message bodies (debounced; stale answers dropped by the sequence number).
@@ -349,9 +361,9 @@ export default function Sidebar() {
   }, [allGroups, loadMeta])
 
   // Summarise the open chats of a project for its collapsed header: waiting-on-you beats busy beats finished-unseen.
-  const groupDot = (g: Group): 'ask' | 'busy' | 'on' | null => {
+  const groupDot = (list: SessionSummary[]): 'ask' | 'busy' | 'on' | null => {
     let state: 'busy' | 'on' | null = null
-    for (const x of g.sessions) {
+    for (const x of list) {
       const c = openBySession[x.sessionId] ? chats[openBySession[x.sessionId]] : undefined
       if (!c) {
         const l = liveRunners[x.sessionId]
@@ -424,7 +436,6 @@ export default function Sidebar() {
 
   // When the user switches chat, expand its project if needed and scroll its row into
   // view, once. Later session updates must not re-expand or re-scroll anything.
-  const activeSessionId = activeChatId ? chats[activeChatId]?.sessionId : undefined
   const revealedFor = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (!activeSessionId || revealedFor.current === activeSessionId) return
@@ -444,6 +455,45 @@ export default function Sidebar() {
       clearTimeout(timer)
     }
   }, [activeSessionId, allGroups, collapsed])
+
+  const scheduleBadge = (g: Group): React.ReactNode => {
+    const shown = shownSchedules.includes(g.cwd)
+    const n = g.scheduled.length
+    const lines = [`${n} active schedule${n === 1 ? '' : 's'} – click to ${shown ? 'hide' : 'show'}`]
+    for (const x of g.scheduled) {
+      lines.push(x.customTitle || x.summary || x.firstPrompt || 'Untitled')
+      for (const j of liveRunners[x.sessionId]?.schedules ?? []) {
+        const next = j.nextAt && j.nextAt > now ? ` · next ${new Date(j.nextAt).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : ''
+        lines.push(`  ${j.schedule}${next}`)
+      }
+    }
+    // A hidden chat waiting for an answer (or working) must still be noticeable.
+    const listed = new Set(g.sessions.map((x) => x.sessionId))
+    const dot = groupDot(g.scheduled.filter((x) => !listed.has(x.sessionId)))
+    return (
+      <button
+        type="button"
+        className={`group-sched${shown ? ' on' : ''}`}
+        aria-pressed={shown}
+        aria-label="Scheduled chats"
+        title={lines.join('\n')}
+        onClick={(e) => {
+          e.stopPropagation()
+          toggleShownSchedules(g.cwd)
+          // Not expandGroup: that starts a new chat in an empty project.
+          if (!shown) setCollapsed({ ...collapsed, [g.cwd]: false })
+        }}
+        onKeyDown={(e) => {
+          // Keep the list's Enter/Space handling (toggle the project) away from the button's own activation.
+          if (e.key === 'Enter' || e.key === ' ') e.stopPropagation()
+        }}
+      >
+        <CalendarClock size={12} />
+        {n > 1 && <span>{n}</span>}
+        {dot && <span className={`dot ${dot}`} title={DOT_TITLE[dot]} />}
+      </button>
+    )
+  }
 
   const addProject = async (): Promise<void> => {
     const dir = await window.desktop.pickFolder(pinnedProjects[0])
@@ -522,7 +572,8 @@ export default function Sidebar() {
   }
   // Counts every transcript of the folder, not just those inside the time window.
   const onRemoveProject = (g: Group): void => {
-    const count = sessions.filter((x) => x.cwd && projectRoot(x.cwd) === g.cwd).length
+    // Hidden scheduled chats count too.
+    const count = new Set([...sessions.filter((x) => x.cwd && projectRoot(x.cwd) === g.cwd), ...g.scheduled].map((x) => x.sessionId)).size
     if (count === 0) void removeProject(g.cwd)
     else setRemoving({ g, count })
   }
@@ -898,7 +949,8 @@ export default function Sidebar() {
                   {!g.general && projectNotes[g.cwd] && <span className="group-note" title={projectNotes[g.cwd].split('\n')[0].slice(0, 120)}><StickyNote size={11} /></span>}
                   {isCollapsed && g.sessions.length > 0 && <span className="count">({g.sessions.length})</span>}
                 </span>
-                {isCollapsed && groupDot(g) && <span className={`dot ${groupDot(g)}`} title={DOT_TITLE[groupDot(g)!]} />}
+                {g.scheduled.length > 0 && scheduleBadge(g)}
+                {isCollapsed && groupDot(g.sessions) && <span className={`dot ${groupDot(g.sessions)}`} title={DOT_TITLE[groupDot(g.sessions)!]} />}
                 <button
                   className="group-new"
                   title={g.general ? 'New chat' : 'New chat in this project'}
@@ -1677,6 +1729,11 @@ function SessionRow({
         {dot !== 'idle' ? <span className={`dot ${dot}`} title={DOT_TITLE[dot]} /> : <span className="dot slot" />}
         <span className="row-title">{title}</span>
         {flagged && <Flag size={13} fill="currentColor" className="row-flag" aria-label="Flagged"><title>Flagged</title></Flag>}
+        {!!liveInfo?.schedules?.length && (
+          <CalendarClock size={12} className="row-sched" aria-label="Scheduled">
+            <title>{liveInfo.schedules.map((j) => j.schedule).join('\n')}</title>
+          </CalendarClock>
+        )}
         {s.engine === 'local' && <span className="engine-chip" title="Runs on a local model">local</span>}
         {archived && compact && <Archive size={11} className="row-archived" aria-label="Archived" />}
         {!busy && <span className="row-time" title="Last response finished">{relativeTime(lastAt)}</span>}

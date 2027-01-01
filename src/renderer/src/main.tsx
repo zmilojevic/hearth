@@ -26,6 +26,7 @@ import './styles/codex.css'
 import './styles/skills.css'
 import './styles/search-notes.css'
 import './styles/accounts.css'
+import './styles/schedules.css'
 
 document.documentElement.dataset.platform = window.desktop.platform
 document.documentElement.dataset.client = window.desktop.client

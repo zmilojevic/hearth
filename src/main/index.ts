@@ -27,6 +27,7 @@ import { gitChanges, createWorktree, removeWorktree, gitSetStaged, gitDiscardFil
 import { launchTools, openInEditor, openTerminal } from './launch'
 import { RemoteManager } from './remote'
 import { MobileServer } from './mobile'
+import { PhoneAlerts } from './phoneAlerts'
 import { PtyManager } from './pty'
 import { checkUpdate, downloadUpdate, installUpdate } from './updates'
 import { authStatus, refreshAccountInfo } from './auth'
@@ -106,6 +107,12 @@ const runners = new RunnerRegistry(runnerEmit, log, codexPool)
 const remote = new RemoteManager(runners, emit, log)
 const ptys = new PtyManager(emit)
 mobileServer = new MobileServer(emit, log)
+new PhoneAlerts(
+  () => runners.pendingAll(),
+  () => mobileServer!.wantsAlerts(),
+  (items) => mobileServer!.publishAlerts(items),
+  log,
+)
 usageService = new UsageService(
   runners,
   log,
