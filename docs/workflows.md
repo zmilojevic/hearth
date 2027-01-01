@@ -179,3 +179,17 @@ IPC (all in `PHONE_BLOCKED`):
 
 Live progress on the graph (needs a test run to see which events a workflow emits per agent), nested `workflow()` steps,
 loops, "describe it and Claude drafts the graph".
+
+## Code map
+
+- Workflow designer (design + generated-script format: `docs/workflows.md`): visual editor for Claude Code saved workflows
+  (`<root>/.claude/workflows/<name>.js`, `~/.claude/workflows/<name>.js`). `src/shared/workflow.ts` = graph model (phases = sequential columns,
+  steps in a phase = one `parallel()`, forEach = `pipeline()` + optional N-vote verify, `{{args|step.field|item|prev}}` prompt refs),
+  `generateWorkflow` (script + trailing `/* ccd-workflow-graph v1 <fnv1a> {json} */`), `parseWorkflowFile` (`designer`/`edited` = hash mismatch /
+  `script` = no graph, read-only, meta by regex, never executed), `validateWorkflow`, `availableRefs`. Main `src/main/workflows.ts`: IPC
+  `workflow:list|read|save|delete|agents` (all `PHONE_BLOCKED`; paths limited to the two dirs; atomic write; save conflicts `edited|script|exists`
+  unless `force`; agents = `supportedAgents()` via `withIdleQuery(root)` in agent.ts, tagged project/user by scanning the `agents/*.md` dirs).
+  Renderer: sidebar project menu "Workflows…" → store `workflowsRoot` (any chat activation clears it), `components/workflows/` (list + agent
+  palette, phase-column canvas with HTML5 drag/drop and SVG reference curves, inspector, code view with folded graph data, Run dialog = new
+  project chat sending ``Run the saved workflow `<name>` with args: …`` – the explicit opt-in the Workflow tool needs); unsaved drafts per root
+  in `workflowDrafts` (not persisted); styles `styles/workflows.css` (container queries: inspector floats under 900 px).

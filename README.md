@@ -135,8 +135,8 @@ On macOS, Ctrl is ⌘.
 
 Electron 45, electron-vite, React 19, TypeScript (ESM), zustand. The main process runs one Agent SDK `query()` per
 open chat in streaming-input mode, so the Claude Code process lives across turns, and forwards every SDK message
-to the renderer, which reduces them into the chat view. [CLAUDE.md](CLAUDE.md) has the detailed map of the code
-and the SDK behaviour it relies on.
+to the renderer, which reduces them into the chat view. [docs/architecture.md](docs/architecture.md) has the detailed map of the code
+and [docs/sdk-facts.md](docs/sdk-facts.md) the SDK behaviour it relies on.
 
 Debugging: `CCD_LOG_EVENTS=1` logs every raw SDK message to stderr; the store is `window.__ccd.getState()` in
 DevTools (Ctrl+Shift+I).
