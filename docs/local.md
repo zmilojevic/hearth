@@ -10,11 +10,11 @@ so prompt processing is ~12-17 tok/s and Claude Code's ~20k-token system prompt 
 WebSearch is also server-side at Anthropic and cannot work with a local model. The local engine therefore sends a system prompt of a few
 hundred tokens and exactly two tools.
 
-## Backend (LM Studio 0.4.x, default `http://localhost:1234`, override `CCD_LOCAL_URL`)
+## Backend (LM Studio 0.4.x, default `http://localhost:1234`, override `CCD_LOCAL_URL`; optional bearer key `CCD_LOCAL_KEY`)
 
 - `GET /api/v0/models` -> `{data:[{id, type:'llm'|'vlm'|'embeddings', state:'loaded'|'not-loaded', max_context_length, loaded_context_length|null}]}`;
   embeddings are dropped, `vlm` = vision. When it is missing, `GET /v1/models` (`{data:[{id}]}`) is used, which also makes the engine work with
-  Ollama / llama.cpp (every model then counts as loaded, no vision, unknown context).
+  Ollama / llama.cpp / Strata (every model then counts as loaded, no vision, context from `context_length` when given).
 - `POST /v1/chat/completions` with `stream:true, stream_options:{include_usage:true}, tools:[…]`: SSE `data: {…}` lines ending in `data: [DONE]`.
   Deltas: `reasoning_content` (Qwen thinking), `content`, `tool_calls[{index, id?, function:{name?, arguments(partial)}}]`; `finish_reason`
   `tool_calls` | `stop`; the last chunk has `choices:[]` and `usage {prompt_tokens, completion_tokens, completion_tokens_details.reasoning_tokens}`.
@@ -53,7 +53,7 @@ so the existing ToolCards render them; results come back as `user` tool_result m
 [{"title","url"}, …]` + numbered snippets, the format `ToolCard`'s source list parses. At most 8 tool rounds, then one last request without tools. Unknown tool names
 or malformed JSON arguments give an `is_error` tool_result the model can recover from. The turn ends with a `result` (success / `error_during_execution`,
 `duration_ms`, `num_turns`, `usage` = last request's prompt/completion tokens, `total_cost_usd: 0`). Interrupt aborts the fetch, keeps the partial text and
-emits the interrupted result (same shape as Codex). Server unreachable: an error result "LM Studio isn't running at <url>. Start its server (`lms server start`)
+emits the interrupted result (same shape as Codex). Server unreachable: an error result "The local model server isn't reachable at <url>. Start it
 and try again." `chat:context` = last prompt + completion tokens vs `loaded_context_length ?? max_context_length`.
 
 ## Routing (index.ts)
@@ -68,9 +68,9 @@ omitted, route by "a file for this id exists" (`isLocalId`); `deleteProject` han
 plan mode, Ctrl+B, tasks, Compact, rewind, accounts / rate-limit buttons, handoff, per-turn cost); Codex-only things (login card, AGENTS.md, codex usage, modes)
 still check `=== 'codex'`. Store: `localStatus` (`checkLocal()` at startup, when a local chat starts and when a general chat opens), pref `lastLocalModel`,
 `newGeneralChat({engine:'local', model})` (cwd = chatsDir, never touches `lastCwd`). Entry points, only when LM Studio is reachable and offers a model: the
-Model dropdown of a fresh general chat has a "Local · LM Studio" section (values `l:<id>`, replaces the empty chat, carries the draft), a local chat lists the
+Model dropdown of a fresh general chat has a "Local" section (values `l:<id>`, replaces the empty chat, carries the draft), a local chat lists the
 local models plus a "Claude" section (`x:`) while fresh, and the Chats section menu has "New local chat". The effort dropdown is hidden; rows get a small
-muted `local` chip; `LocalDownCard` (`components/LocalCards.tsx`) says LM Studio is unreachable when `local:status` is unavailable.
+muted `local` chip; `LocalDownCard` (`components/LocalCards.tsx`) says the server is unreachable when `local:status` is unavailable.
 
 ## Limits
 

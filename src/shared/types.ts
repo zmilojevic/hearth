@@ -12,8 +12,17 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string; hint: str
   { value: 'bypassPermissions', label: 'Bypass permissions', hint: 'Everything runs without asking' },
 ]
 
-/** Which backend runs a chat. Codex = `codex app-server` (see docs/codex.md); local = LM Studio's OpenAI-compatible API (docs/local.md); absent = claude. */
-export type Engine = 'claude' | 'codex' | 'local'
+/** Which backend runs a chat. Codex = `codex app-server` (see docs/codex.md); local = LM Studio's OpenAI-compatible API (docs/local.md); odysseus = a self-hosted Odysseus agent server (docs/odysseus.md); absent = claude. */
+export type Engine = 'claude' | 'codex' | 'local' | 'odysseus'
+
+/** Execution policy of an Odysseus session, applied before every turn. */
+export type OdysseusMode = 'ask' | 'auto' | 'yolo'
+
+export const ODYSSEUS_MODES: { value: OdysseusMode; label: string; hint: string }[] = [
+  { value: 'auto', label: 'Auto', hint: 'Works in the project on its own; its shell has no network' },
+  { value: 'ask', label: 'Ask after outside content', hint: 'Edits and commands run; asks once web or other outside content is involved' },
+  { value: 'yolo', label: 'YOLO', hint: 'Wider permissions, but every shell command needs approval' },
+]
 
 /** Codex permission presets: `config` = leave approval/sandbox to ~/.codex/config.toml and the project's .codex/config.toml. */
 export type CodexMode = 'config' | 'read-only' | 'auto' | 'full-access'
@@ -45,7 +54,7 @@ export interface SessionSummary {
   gitBranch?: string
   cwd?: string
   createdAt?: number
-  /** 'codex' for Codex threads (sessionId = thread id), 'local' for local-LLM chats; absent = Claude. */
+  /** 'codex' for Codex threads (sessionId = thread id), 'local' for local-LLM chats, 'odysseus' for Odysseus chats; absent = Claude. */
   engine?: Engine
   /** Archived Codex thread (listed only for the sidebar's "Show archived"). */
   archived?: boolean
@@ -79,6 +88,8 @@ export interface SessionMeta {
   model?: string
   effort?: string
   contextTokens?: number
+  /** Size of the context window, where the transcript knows it (Odysseus). */
+  contextWindow?: number
   outputTokens?: number
   lastAt?: number
   cacheTtlMs?: number
@@ -169,6 +180,8 @@ export interface StartChatOptions {
   engine?: Engine
   /** Codex chats only (`permissionMode` is ignored for them). */
   codexMode?: CodexMode
+  /** Odysseus chats only (`permissionMode` is ignored for them). */
+  odysseusMode?: OdysseusMode
   /** Title for a new Claude session (ignored on resume). */
   title?: string
   /** Claude project chats only: appended to the claude_code system prompt (the project note). */
@@ -229,6 +242,16 @@ export interface ModelChoice {
   description?: string
   supportsEffort?: boolean
   efforts?: string[]
+}
+
+/** `odysseus:status`: the Odysseus server and the models it can serve. Model ids are `<endpointId>/<model>`. */
+export interface OdysseusStatus {
+  available: boolean
+  url: string
+  /** Why it is unavailable: unreachable, or login rejected / no password. */
+  error?: string
+  models: { id: string; label: string; endpoint: string }[]
+  defaultModel?: string
 }
 
 /** `local:status`: the local OpenAI-compatible server (LM Studio) and the chat models it offers. */
@@ -385,6 +408,7 @@ export interface LiveChat {
   holders: number
   engine?: Engine
   codexMode?: CodexMode
+  odysseusMode?: OdysseusMode
   /** Claude (or Codex, for Codex chats) account the runner was started with. */
   account?: string
 }
@@ -438,8 +462,8 @@ export interface DesktopApi {
   setModel(chatId: string, model?: string): Promise<void>
   /** 'default' (or undefined) falls back to the model's default effort. */
   setEffort(chatId: string, effort?: string): Promise<void>
-  /** Codex chats take a CodexMode here (applies from the next turn). */
-  setPermissionMode(chatId: string, mode: PermissionMode | CodexMode): Promise<void>
+  /** Codex chats take a CodexMode here, Odysseus chats an OdysseusMode (applies from the next turn). */
+  setPermissionMode(chatId: string, mode: PermissionMode | CodexMode | OdysseusMode): Promise<void>
   /** Releases this client's hold on the chat; the runner closes when no client holds it any more. */
   closeChat(chatId: string): Promise<void>
   /** Joins an already running chat; null when no runner exists. */
@@ -507,6 +531,8 @@ export interface DesktopApi {
   onCodexUsage(cb: (u: PlanUsage | null) => void): () => void
   // ---- Local engine (docs/local.md)
   localStatus(): Promise<LocalStatus>
+  // ---- Odysseus engine (docs/odysseus.md)
+  odysseusStatus(): Promise<OdysseusStatus>
   /** Uncommitted changes (diff against HEAD plus untracked files) of the repo containing cwd. */
   gitChanges(cwd: string): Promise<GitChanges>
   notify(n: NotifyRequest): Promise<boolean>

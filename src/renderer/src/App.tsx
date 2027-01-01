@@ -91,6 +91,7 @@ export default function App() {
     }
     void useStore.getState().checkCodex()
     void useStore.getState().checkLocal()
+    void useStore.getState().checkOdysseus()
     void window.desktop
       .chatsDir()
       .then((dir) => useStore.setState({ generalDir: dir }))

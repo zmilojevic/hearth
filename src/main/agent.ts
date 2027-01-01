@@ -23,6 +23,7 @@ import type { Runner } from './runnerTypes'
 import type { CodexPool } from './codex/accounts'
 import { CodexRunner } from './codex/runner'
 import { LocalRunner } from './local/runner'
+import { OdysseusRunner } from './odysseus/runner'
 import type { StartChatOptions, LiveChat, AttachResult, PermissionRequest, PermissionResponse, PermissionMode, ModelChoice, EffortLevel, SlashCommandInfo, AgentChoice, UserContent, McpServerInfo, McpAuthResult, RewindFilesResult } from '../shared/types'
 
 /** Minimal push-based async iterable used as the streaming prompt. */
@@ -681,6 +682,8 @@ export async function listAllModels(runners: RunnerRegistry, log: (s: string) =>
 export class RunnerRegistry {
   private runners = new Map<string, Runner>()
   private closing = new Map<string, Promise<void>>()
+  /** Closes that still have an Odysseus run to stop on the server (quit waits for them). */
+  private odysseusStops = new Set<Promise<void>>()
   private nextGen = 1
 
   private liveTimer: ReturnType<typeof setTimeout> | undefined
@@ -761,6 +764,8 @@ export class RunnerRegistry {
         ? this.startCodex(opts, gen)
         : opts.engine === 'local'
           ? new LocalRunner(opts, this.emit, this.log, gen, this.changed)
+          : opts.engine === 'odysseus'
+            ? new OdysseusRunner(opts, this.emit, this.log, gen, this.changed, CHATS_DIR)
           : new ChatRunner(opts, this.emit, this.log, gen, this.changed)
     for (const h of inherited ?? []) r.holders.add(h)
     r.holders.add(client)
@@ -774,7 +779,7 @@ export class RunnerRegistry {
     return this.runners.get(chatId)
   }
 
-  /** The account (Claude or Codex) the chat's runner uses; undefined for local chats. */
+  /** The account (Claude or Codex) the chat's runner uses; undefined for local and Odysseus chats. */
   accountOf(chatId: string): string | undefined {
     const r = this.runners.get(chatId)
     return r instanceof ChatRunner || r instanceof CodexRunner ? r.account : undefined
@@ -792,10 +797,13 @@ export class RunnerRegistry {
     if (!r) return this.closing.get(chatId) ?? Promise.resolve()
     this.runners.delete(chatId)
     this.changed()
-    const p = r.close().finally(() => {
+    const stops = r instanceof OdysseusRunner && r.busy
+    const p: Promise<void> = r.close().finally(() => {
       if (this.closing.get(chatId) === p) this.closing.delete(chatId)
+      this.odysseusStops.delete(p)
     })
     this.closing.set(chatId, p)
+    if (stops) this.odysseusStops.add(p)
     return p
   }
 
@@ -803,6 +811,15 @@ export class RunnerRegistry {
   any(account: string): ChatRunner | undefined {
     for (const r of this.runners.values()) if (r instanceof ChatRunner && !r.exited && r.account === account) return r
     return undefined
+  }
+
+  /**
+   * Odysseus runs go on server-side when the app dies: closes the busy runners and returns a promise for every such close
+   * still under way, or null when there is nothing to wait for.
+   */
+  stopOdysseus(): Promise<unknown> | null {
+    for (const [id, r] of this.runners) if (r instanceof OdysseusRunner && r.busy) void this.close(id)
+    return this.odysseusStops.size ? Promise.all(this.odysseusStops) : null
   }
 
   closeAll(): void {

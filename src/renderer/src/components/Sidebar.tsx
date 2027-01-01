@@ -137,6 +137,7 @@ export default function Sidebar() {
   const newGeneralChat = useStore((s) => s.newGeneralChat)
   const localOn = useStore((s) => !!s.localStatus?.available && s.localStatus.models.length > 0)
   const generalDir = useStore((s) => s.generalDir)
+  const odyOn = useStore((s) => !!s.odysseusStatus?.available && s.odysseusStatus.models.length > 0)
   const lastMode = useStore((s) => s.lastMode)
   const [groupMenu, setGroupMenu] = useState<{ x: number; y: number; g: Group } | null>(null)
   const meta = useStore((s) => s.meta)
@@ -232,7 +233,7 @@ export default function Sidebar() {
     for (const c of Object.values(chats)) {
       if (!c.sessionId || c.closed || known.has(c.sessionId) || hidden.has(c.sessionId)) continue
       if (q && !`${c.title} ${c.cwd === generalDir ? '' : `${c.cwd} ${projectNames[c.cwd] ?? ''}`} ${c.sessionId}`.toLowerCase().includes(q)) continue
-      const s: SessionSummary = { sessionId: c.sessionId, summary: c.title, lastModified: c.createdAt ?? 0, createdAt: c.createdAt, cwd: c.cwd, ...(c.engine === 'codex' || c.engine === 'local' ? { engine: c.engine } : {}) }
+      const s: SessionSummary = { sessionId: c.sessionId, summary: c.title, lastModified: c.createdAt ?? 0, createdAt: c.createdAt, cwd: c.cwd, ...(isClaude(c.engine) ? {} : { engine: c.engine }) }
       const root = projectRoot(c.cwd)
       let g = c.cwd === generalDir ? general : byCwd.get(root)
       if (!g) {
@@ -1105,7 +1106,7 @@ export default function Sidebar() {
               {remoteSessions.includes(menu.s.sessionId) && <Check size={14} style={{ marginLeft: 'auto' }} />}
             </button>
           )}
-          {codexReady && !isGeneral(menu.s.cwd) && (onDisk.has(menu.s.sessionId) || openBySession[menu.s.sessionId]) && (
+          {codexReady && menu.s.engine !== 'odysseus' && !isGeneral(menu.s.cwd) && (onDisk.has(menu.s.sessionId) || openBySession[menu.s.sessionId]) && (
             <button onClick={() => {
               setMenu(null)
               void handoff(menu.s)
@@ -1196,6 +1197,11 @@ export default function Sidebar() {
           {codexOn && (
             <button onClick={() => { void newChat({ cwd: groupMenu.g.cwd, permissionMode: lastMode, engine: engineFor(groupMenu.g.cwd) === 'codex' ? 'claude' : 'codex' }); requestAnimationFrame(() => focusComposer()); setGroupMenu(null) }}>
               <MessageSquarePlus size={14} /> {engineFor(groupMenu.g.cwd) === 'codex' ? 'New Claude chat' : 'New Codex chat'}
+            </button>
+          )}
+          {odyOn && (
+            <button onClick={() => { void newChat({ cwd: groupMenu.g.cwd, permissionMode: lastMode, engine: 'odysseus' }); requestAnimationFrame(() => focusComposer()); setGroupMenu(null) }}>
+              <MessageSquarePlus size={14} /> New Odysseus chat
             </button>
           )}
           <button onClick={() => { setShowNewDialog(true, groupMenu.g.cwd); setGroupMenu(null) }}>
@@ -1629,6 +1635,7 @@ function SessionRow({
   const used = liveCtx ? liveCtx.totalTokens : meta?.contextTokens
   const ctxModel = model ?? (live ? chat.requestedModel : undefined)
   let ctxMax = liveCtx?.maxTokens || (ctxModel && modelMax[ctxModel]) || defaultContextWindow(ctxModel)
+  if (!liveCtx && meta?.contextWindow) ctxMax = meta.contextWindow
   if (used != null) ctxMax = Math.max(ctxMax, used)
   const ctxFrac = used != null && ctxMax ? used / ctxMax : -1
   // Green while little is used, drifting to orange-red as the window fills.
@@ -1684,6 +1691,8 @@ function SessionRow({
         )}
         {s.engine === 'codex' ? (
           <span className="engine-chip" title="Runs on Codex">codex</span>
+        ) : s.engine === 'odysseus' ? (
+          <span className="engine-chip" title="Runs on Odysseus">odysseus</span>
         ) : live && chat.messages.length === 0 ? null : (
         <span className="cache" style={cacheStyle} title={warm ? 'Prompt cache lifetime remaining · kept warm' : 'Prompt cache lifetime remaining'}>
           {frozen ? (

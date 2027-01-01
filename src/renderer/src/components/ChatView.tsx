@@ -7,7 +7,7 @@ import { AlertTriangle, Bot, Info } from 'lucide-react'
 import { subagentLine } from './ToolCard'
 import { useNow } from '../hooks'
 import { CodexLoginCard } from './CodexCards'
-import { LocalDownCard } from './LocalCards'
+import { LocalDownCard, OdysseusDownCard } from './LocalCards'
 import { RATE_LIMIT, accountLabel, limitPressure, loggedInAccounts, tokensText } from '../accounts'
 
 /** "1h 20m" until a future timestamp. */
@@ -106,7 +106,7 @@ export default function ChatView({ chatId }: { chatId: string }) {
   const orphanPending = chat.pending.filter((p) => !chat.messages.some((m) => m.blocks.some((b) => b.kind === 'tool_use' && b.id === p.toolUseID)))
   const busy = chat.status === 'running' || chat.status === 'compacting'
   const others = loggedInAccounts(accounts).filter((a) => a.id !== (chat.account ?? accounts.active))
-  const handoffTo = codexReady && chat.engine !== 'local' ? (chat.engine === 'codex' ? 'claude' : 'codex') : null
+  const handoffTo = codexReady && chat.engine !== 'local' && chat.engine !== 'odysseus' ? (chat.engine === 'codex' ? 'claude' : 'codex') : null
   const errorOffersSwitch = !!chat.error && !writerBusy && RATE_LIMIT.test(chat.error)
   const pressure =
     isClaude(chat.engine) && !isPhone && switchAt > 0 && others.length > 0 && chat.status === 'idle' && !errorOffersSwitch
@@ -128,7 +128,7 @@ export default function ChatView({ chatId }: { chatId: string }) {
           <div className="empty-chat">
             <div className="empty-mark">✦</div>
             <h2>{general ? 'How can I help you today?' : 'What are we working on?'}</h2>
-            <p className="muted">{general ? 'Web search is on' : `${chat.engine === 'codex' ? 'Codex' : 'Claude Code'} is ready in ${chat.cwd}`}</p>
+            <p className="muted">{general ? 'Web search is on' : `${chat.engine === 'codex' ? 'Codex' : chat.engine === 'odysseus' ? 'Odysseus' : 'Claude Code'} is ready in ${chat.cwd}`}</p>
           </div>
         )}
         {chat.messages.map((m, idx) => (
@@ -152,6 +152,7 @@ export default function ChatView({ chatId }: { chatId: string }) {
         <SubagentsLive chatId={chatId} busy={busy} />
         {chat.engine === 'codex' && <CodexLoginCard account={chat.account} />}
         {chat.engine === 'local' && <LocalDownCard />}
+        {chat.engine === 'odysseus' && <OdysseusDownCard />}
         {writerBusy && (
           <div className="info-note">
             <Info size={14} />

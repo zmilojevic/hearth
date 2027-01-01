@@ -390,7 +390,7 @@ export class LocalRunner implements Runner {
     const msg = e instanceof Error ? e.message : String(e)
     const cause = (e as { cause?: { code?: string } } | undefined)?.cause?.code
     if (e instanceof TypeError && (/fetch failed|network/i.test(msg) || cause === 'ECONNREFUSED' || cause === 'ENOTFOUND')) {
-      return `LM Studio isn't running at ${localUrl()}. Start its server (\`lms server start\`) and try again.`
+      return `The local model server isn't reachable at ${localUrl()}. Start it and try again.`
     }
     this.log(`local turn failed: ${msg}`)
     return msg

@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { ShieldAlert } from 'lucide-react'
 import type { PermissionRequest } from '@shared/types'
 import { useStore } from '../store'
+import { agentName } from '../util'
 import DiffView from './DiffView'
 import QuestionCard from './QuestionCard'
 import PlanCard from './PlanCard'
@@ -26,8 +27,9 @@ export default function PermissionCard({ request }: { request: PermissionRequest
   const [feedback, setFeedback] = useState('')
   const [showFeedback, setShowFeedback] = useState(false)
   const i = request.input as any
-  const codex = useStore((st) => st.chats[request.chatId]?.engine === 'codex')
-  const agentName = codex ? 'Codex' : 'Claude'
+  const engine = useStore((st) => st.chats[request.chatId]?.engine)
+  const who = agentName(engine)
+  const forSession = engine === 'codex' || engine === 'odysseus'
 
   if (request.toolName === 'AskUserQuestion') return <QuestionCard request={request} />
   if (request.toolName === 'ExitPlanMode') return <PlanCard request={request} />
@@ -81,7 +83,7 @@ export default function PermissionCard({ request }: { request: PermissionRequest
       <div className="perm-head">
         <ShieldAlert size={15} />
         <span>
-          {agentName} wants to {VERBS[request.toolName] ?? `use ${request.toolName}`}
+          {who} wants to {VERBS[request.toolName] ?? `use ${request.toolName}`}
         </span>
       </div>
       {request.decisionReason && <div className="perm-reason muted small">{request.decisionReason}</div>}
@@ -89,7 +91,7 @@ export default function PermissionCard({ request }: { request: PermissionRequest
       {showFeedback && (
         <textarea
           className="perm-feedback"
-          placeholder={`Tell ${agentName} what to do instead (optional)`}
+          placeholder={`Tell ${who} what to do instead (optional)`}
           value={feedback}
           onChange={(e) => setFeedback(e.target.value)}
           autoFocus
@@ -101,8 +103,8 @@ export default function PermissionCard({ request }: { request: PermissionRequest
           Allow once
         </button>
         {request.canRemember && (
-          <button className="btn" onClick={() => allow(true)} title={codex ? 'Stops asking for this kind of action until the chat ends' : 'Adds a rule to .claude/settings.local.json'}>
-            {codex ? 'Allow for session' : 'Always allow'}
+          <button className="btn" onClick={() => allow(true)} title={forSession ? 'Stops asking for this kind of action until the chat ends' : 'Adds a rule to .claude/settings.local.json'}>
+            {forSession ? 'Allow for session' : 'Always allow'}
           </button>
         )}
         {!showFeedback ? (

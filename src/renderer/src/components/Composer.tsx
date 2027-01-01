@@ -6,8 +6,8 @@ import ScheduleButton, { scheduleLabel } from './ScheduleButton'
 import TasksStrip from './TasksStrip'
 import { AgentsMdCard } from './CodexCards'
 import { useStore, isGeneral, codexInstalled, claudeAvailable } from '../store'
-import { EFFORT_LEVELS, PERMISSION_MODES, CODEX_MODES, type CodexMode, type PermissionMode, type SlashCommandInfo, type AgentChoice, type ModelChoice, type CommandUsage } from '@shared/types'
-import { latestModels, modelLabel, fmtTokens, modLabel, isPhone, defaultContextWindow, isClaude, projectRoot } from '../util'
+import { EFFORT_LEVELS, PERMISSION_MODES, CODEX_MODES, ODYSSEUS_MODES, type CodexMode, type OdysseusMode, type PermissionMode, type SlashCommandInfo, type AgentChoice, type ModelChoice, type CommandUsage } from '@shared/types'
+import { latestModels, modelLabel, fmtTokens, modLabel, isPhone, defaultContextWindow, isClaude, agentName, projectRoot } from '../util'
 import { dataUrl, readImages, type ImageAttachment } from '../images'
 
 const FALLBACK_MODELS: { value: string; displayName: string; description?: string }[] = [
@@ -184,7 +184,10 @@ export default function Composer({ chatId }: { chatId: string }) {
   const sid = chat?.sessionId
   const codex = chat?.engine === 'codex'
   const local = chat?.engine === 'local'
-  /** Codex and local chats lack every Claude-only feature (cache, pickers, plan mode, tasks, Remote Control). */
+  const ody = chat?.engine === 'odysseus'
+  const odyStatus = useStore((s) => s.odysseusStatus)
+  const odyModels: ModelChoice[] = (odyStatus?.available ? odyStatus.models : []).map((m) => ({ value: m.id, displayName: m.label, description: m.endpoint }))
+  /** Codex, local and Odysseus chats lack every Claude-only feature (cache, pickers, plan mode, tasks, Remote Control). */
   const nonClaude = !!chat && !isClaude(chat.engine)
   const localStatus = useStore((s) => s.localStatus)
   const localOn = !!localStatus?.available && localStatus.models.length > 0
@@ -524,7 +527,7 @@ export default function Composer({ chatId }: { chatId: string }) {
     displayName: m.id,
     description: [m.vision ? 'Vision' : '', m.loaded ? 'loaded' : 'loads on first use', m.contextLength ? `${Math.round(m.contextLength / 1000)}k max context` : ''].filter(Boolean).join(' · '),
   }))
-  const models = local ? localModels : chat.models.length ? chat.models : codex && codexModels.length ? codexModels : FALLBACK_MODELS
+  const models = local ? localModels : ody ? (odyModels.length ? odyModels : chat.models) : chat.models.length ? chat.models : codex && codexModels.length ? codexModels : FALLBACK_MODELS
   const currentModel = chat.requestedModel ?? 'default'
   // Codex: "default" means the user's configured model, which the init message names.
   const infoKey = codex && currentModel === 'default' ? (chat.model ?? currentModel) : currentModel
@@ -536,24 +539,26 @@ export default function Composer({ chatId }: { chatId: string }) {
       ? EFFORT_LEVELS.filter((e) => modelInfo.efforts!.includes(e.value))
       : EFFORT_LEVELS
   // Until the CLI reports its models, assume effort is supported.
-  const showEffort = !local && (!modelInfo || modelInfo.supportsEffort === true)
+  const showEffort = !local && !ody && (!modelInfo || modelInfo.supportsEffort === true)
   const currentEffort = chat.requestedEffort ?? 'default'
   const effortName = (v?: string): string | undefined => (codex && v ? codexEffortLabel(v) : EFFORT_LEVELS.find((e) => e.value === v)?.label ?? v)
   // Fresh chat: offer the other engine's models too; picking one swaps this chat for a new one of that engine.
   const fresh = chat.messages.length === 0 && chat.attachments.length === 0
   // A fresh general chat can start on a local model (and a fresh local chat can go back to Claude).
   const crossLocal = general && fresh && (local || localOn)
-  const crossEngine = !general && chat.messages.length === 0 && chat.attachments.length === 0 && codexReady && codexInstalled() && codexLoggedIn && (!codex || claudeOk)
+  const crossEngine = !general && !ody && fresh && codexReady && codexInstalled() && codexLoggedIn && (!codex || claudeOk)
+  // A fresh project chat can also start on Odysseus (and a fresh Odysseus chat can go back to Claude).
+  const crossOdy = !general && fresh && (ody ? claudeOk : odyModels.length > 0)
   // Claude is logged out: a fresh Claude chat drops its own Claude options when GPT / local models are offered instead.
-  const hideOwnClaude = !claudeOk && !codex && !local && (crossEngine || (crossLocal && !local))
+  const hideOwnClaude = !claudeOk && !codex && !local && !ody && (crossEngine || crossOdy || (crossLocal && !local))
   const otherModels = codex
     ? (() => {
-        const known = Object.values(useStore.getState().chats).find((c) => c.engine !== 'codex' && c.models.length)?.models
+        const known = Object.values(useStore.getState().chats).find((c) => isClaude(c.engine) && c.models.length)?.models
         return known ?? FALLBACK_MODELS
       })()
     : codexModels
   const pickModel = async (v: string): Promise<void> => {
-    if (!v.startsWith('x:') && !v.startsWith('l:')) return void setModel(chatId, v)
+    if (!v.startsWith('x:') && !v.startsWith('l:') && !v.startsWith('o:')) return void setModel(chatId, v)
     const st = useStore.getState()
     const draft = st.chats[chatId]?.draft ?? ''
     if (v.startsWith('l:') || (local && v.startsWith('x:'))) {
@@ -569,7 +574,7 @@ export default function Composer({ chatId }: { chatId: string }) {
       if (id && draft) setDraft(id, draft)
       return
     }
-    const other = codex ? 'claude' : 'codex'
+    const other = v.startsWith('o:') ? 'odysseus' : codex || ody ? 'claude' : 'codex'
     setDraft(chatId, '')
     await newChat({
       cwd: chat.cwd,
@@ -582,6 +587,7 @@ export default function Composer({ chatId }: { chatId: string }) {
     if (id && draft) setDraft(id, draft)
   }
   const currentMode = (chat.permissionMode as PermissionMode) ?? chat.requestedMode
+  const workingName = local ? 'The model' : agentName(chat.engine)
 
   return (
     <div
@@ -695,7 +701,7 @@ export default function Composer({ chatId }: { chatId: string }) {
         <textarea
           ref={ta}
           value={draft}
-          placeholder={busy ? (isPhone ? `${codex ? 'Codex' : local ? 'The model' : 'Claude'} is working…` : `${codex ? 'Codex' : local ? 'The model' : 'Claude'} is working — Enter queues, ${modLabel('Ctrl+Enter')} sends now, Esc stops`) : codex ? (isPhone ? 'Message Codex…' : 'Message Codex… (Enter to send, paste or drop images)') : local ? (isPhone ? 'Message the local model…' : 'Message the local model… (Enter to send, paste or drop images)') : general ? 'Message Claude…' : isPhone ? 'Message Claude…' : 'Message Claude… (Enter to send, / for commands, @ for files and agents, paste or drop images)'}
+          placeholder={busy ? (isPhone ? `${workingName} is working…` : `${workingName} is working — Enter queues, ${modLabel('Ctrl+Enter')} sends now, Esc stops`) : codex ? (isPhone ? 'Message Codex…' : 'Message Codex… (Enter to send, paste or drop images)') : ody ? (isPhone ? 'Message Odysseus…' : 'Message Odysseus… (Enter to send, paste or drop images)') : local ? (isPhone ? 'Message the local model…' : 'Message the local model… (Enter to send, paste or drop images)') : general ? 'Message Claude…' : isPhone ? 'Message Claude…' : 'Message Claude… (Enter to send, / for commands, @ for files and agents, paste or drop images)'}
           onChange={(e) => {
             setDraft(chatId, e.target.value)
             setCaret(e.target.selectionStart)
@@ -792,7 +798,15 @@ export default function Composer({ chatId }: { chatId: string }) {
             title="Model"
             value={currentModel}
             labelOverride={
-              local
+              ody
+                ? models.some((m) => m.value === currentModel)
+                  ? undefined
+                  : currentModel !== 'default'
+                    ? modelLabel(currentModel)
+                    : chat.model && chat.model !== 'odysseus'
+                      ? modelLabel(chat.model)
+                      : 'Odysseus model'
+                : local
                 ? currentModel !== 'default'
                   ? currentModel
                   : (chat.model ?? 'Local model')
@@ -803,23 +817,29 @@ export default function Composer({ chatId }: { chatId: string }) {
                   : undefined
             }
             options={(() => {
-              const own = local ? 'Local · LM Studio' : codex ? 'GPT · Codex' : 'Claude'
-              const sec = (name: string): { section?: string } => (crossEngine || crossLocal ? { section: name } : {})
+              const own = local ? 'Local' : codex ? 'GPT · Codex' : ody ? 'Odysseus' : 'Claude'
+              const sec = (name: string): { section?: string } => (crossEngine || crossLocal || crossOdy ? { section: name } : {})
               const claudeModels = Object.values(useStore.getState().chats).find((c) => isClaude(c.engine) && c.models.length)?.models ?? FALLBACK_MODELS
               return [
-                ...(local || hideOwnClaude ? [] : models.some((m) => m.value === 'default') ? [] : [{ value: 'default', label: 'Default', ...sec(own) }]),
-                ...(hideOwnClaude ? [] : local ? models : latestModels(models)).map((m) => ({ value: m.value, label: m.displayName, description: m.description, ...sec(own) })),
+                ...(local || ody || hideOwnClaude ? [] : models.some((m) => m.value === 'default') ? [] : [{ value: 'default', label: 'Default', ...sec(own) }]),
+                ...(hideOwnClaude ? [] : local || ody ? models : latestModels(models)).map((m) => ({ value: m.value, label: m.displayName, description: m.description, ...sec(own) })),
                 ...(crossLocal && local && claudeOk
                   ? latestModels(claudeModels)
                       .filter((m) => m.value !== 'default')
                       .map((m) => ({ value: `x:${m.value}`, label: m.displayName, description: m.description, section: 'Claude' }))
                   : []),
-                ...(crossLocal && !local ? localModels.map((m) => ({ value: `l:${m.value}`, label: m.displayName, description: m.description, section: 'Local · LM Studio' })) : []),
+                ...(crossLocal && !local ? localModels.map((m) => ({ value: `l:${m.value}`, label: m.displayName, description: m.description, section: 'Local' })) : []),
                 ...(crossEngine
                   ? latestModels(otherModels)
                       .filter((m) => m.value !== 'default')
                       .map((m) => ({ value: `x:${m.value}`, label: m.displayName, description: m.description, section: codex ? 'Claude' : 'GPT · Codex' }))
                   : []),
+                ...(crossOdy && ody
+                  ? latestModels(claudeModels)
+                      .filter((m) => m.value !== 'default')
+                      .map((m) => ({ value: `x:${m.value}`, label: m.displayName, description: m.description, section: 'Claude' }))
+                  : []),
+                ...(crossOdy && !ody ? odyModels.map((m) => ({ value: `o:${m.value}`, label: m.displayName, description: m.description, section: 'Odysseus' })) : []),
               ]
             })()}
             onChange={(v) => void pickModel(v)}
@@ -853,7 +873,16 @@ export default function Composer({ chatId }: { chatId: string }) {
               onChange={(v) => void setMode(chatId, v as CodexMode)}
             />
           )}
-          {!isPhone && !general && !codex && (
+          {!isPhone && !general && ody && (
+            <Dropdown
+              placement="up"
+              title="Permission mode"
+              value={chat.odysseusMode ?? 'auto'}
+              options={ODYSSEUS_MODES.map((m) => ({ value: m.value, label: m.label, description: m.hint }))}
+              onChange={(v) => void setMode(chatId, v as OdysseusMode)}
+            />
+          )}
+          {!isPhone && !general && !codex && !ody && (
             <Dropdown
               placement="up"
               title="Permission mode"

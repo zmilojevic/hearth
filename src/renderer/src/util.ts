@@ -8,6 +8,8 @@ export const isMac = typeof window !== 'undefined' && window.desktop?.platform =
 /** Claude Code backend (absent engine = Claude). Everything Claude-only (keep-warm, Remote Control, MCP, @ and / pickers, plan mode,
  *  tasks, rewind, accounts, handoff, per-turn cost) is gated on this; Codex and local chats behave alike there. */
 export const isClaude = (engine?: Engine): boolean => !engine || engine === 'claude'
+/** Who asks for permission / is working, in user-facing texts. */
+export const agentName = (engine?: Engine): string => (engine === 'codex' ? 'Codex' : engine === 'odysseus' ? 'Odysseus' : 'Claude')
 
 /** 'Ctrl+Shift+G' -> '⌘⇧G' on macOS, unchanged elsewhere. */
 export function modLabel(s: string): string {
@@ -94,6 +96,9 @@ export function defaultContextWindow(model?: string): number {
 
 export function modelLabel(id?: string): string {
   if (!id || id === 'default') return 'Default model'
+  // Odysseus: <endpointId>/<model>
+  const ody = id.match(/^[0-9a-f]{8}\/(.+)$/)
+  if (ody) return ody[1]
   const m = id.match(/claude-([a-z]+)-(\d+)(?:-(\d+))?/)
   if (m) {
     const name = m[1][0].toUpperCase() + m[1].slice(1)

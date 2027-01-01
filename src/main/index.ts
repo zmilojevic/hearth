@@ -10,6 +10,8 @@ import { codexBinary } from './codex/appServer'
 import { hasAgentsMd } from './codex/account'
 import { CodexPool, activeCodexAccount, addCodexAccount, codexAccountEnv, ensureCodexAccountDir, listCodexAccounts, onCodexAccountsChanged, removeCodexAccount, resolveCodexAccount, setActiveCodexAccount, updateCodexAccountInfo, DEFAULT_CODEX_ACCOUNT } from './codex/accounts'
 import { localStatus } from './local/server'
+import { odysseusStatus } from './odysseus/client'
+import { setOdysseusDir, listOdysseusSessions, odysseusMessages, odysseusSessionMeta, odysseusRename, odysseusDelete, isOdysseusId } from './odysseus/sessions'
 import { setLocalDir, listLocalSessions, localMessages, localSessionMeta, localRename, localDelete, isLocalId } from './local/sessions'
 import { listCodexSessions, codexMessages, codexSessionMeta, codexRename, codexDelete, codexUnarchive, isCodexId, invalidateCodexList } from './codex/sessions'
 import { handle, on } from './ipc'
@@ -82,6 +84,7 @@ const log = (s: string): void => {
 // General chats run in this folder; it must exist before any runner starts.
 mkdirSync(CHATS_DIR, { recursive: true })
 setLocalDir(() => join(app.getPath('userData'), 'local-chats'))
+setOdysseusDir(() => join(app.getPath('userData'), 'odysseus-chats'))
 // Codex: one server per account (default = shared daemon, extras = private stdio with their own CODEX_HOME); sessions state is shared, so the default server lists/reads/renames.
 const codexPool: CodexPool = new CodexPool((s) => log(s), app.getVersion(), (id, u) => noteCodexUsage(id, u))
 // Live rate_limit_events of every Claude runner feed the usage cache of that runner's account.
@@ -162,6 +165,8 @@ function createWindow(): void {
 const isCodex = (sessionId: string, engine?: Engine): boolean => engine === 'codex' || (engine === undefined && isCodexId(sessionId))
 // Local-LLM chats (docs/local.md) live in <userData>/local-chats; same routing rule (explicit engine, else a file for that id exists).
 const isLocal = (sessionId: string, engine?: Engine): boolean => engine === 'local' || (engine === undefined && isLocalId(sessionId))
+// Odysseus chats (docs/odysseus.md): <userData>/odysseus-chats, same rule.
+const isOdysseus = (sessionId: string, engine?: Engine): boolean => engine === 'odysseus' || (engine === undefined && isOdysseusId(sessionId))
 
 handle('sessions:list', async (_ctx) => {
   // Codex failures never break the Claude list (listCodexSessions never throws).
@@ -169,11 +174,12 @@ handle('sessions:list', async (_ctx) => {
   const all = await listSessions({ limit: 2000 })
   // The SDK omits cwd when the first user line is huge (pasted image); read it from the transcript instead.
   const filled = await Promise.all(all.map(async (s) => (s.cwd ? s : { ...s, cwd: (await sessionCwd(s.sessionId)) ?? undefined })))
-  return [...filled.filter((s) => s.cwd), ...(await codexRows), ...listLocalSessions()]
+  return [...filled.filter((s) => s.cwd), ...(await codexRows), ...listLocalSessions(), ...listOdysseusSessions()]
 })
 
 handle('sessions:messages', async (_ctx, sessionId: string, cwd?: string, engine?: Engine) => {
   if (isLocal(sessionId, engine)) return localMessages(sessionId)
+  if (isOdysseus(sessionId, engine)) return odysseusMessages(sessionId)
   if (isCodex(sessionId, engine)) return codexMessages(codexPool.shared, sessionId)
   return getSessionMessages(sessionId, { dir: cwd })
 })
@@ -187,7 +193,7 @@ handle('sessions:search', (_ctx, query: string, limit?: number) => searchTranscr
 
 handle('sessions:meta', async (_ctx, items: { sessionId: string; cwd: string; engine?: Engine }[]) => {
   const out = await Promise.all(
-    items.map((i): Promise<SessionMeta | null> => (isLocal(i.sessionId, i.engine) ? Promise.resolve(localSessionMeta(i.sessionId)) : isCodex(i.sessionId, i.engine) ? codexSessionMeta(codexPool.shared, i.sessionId) : readSessionMeta(i.sessionId, i.cwd).catch(() => null))),
+    items.map((i): Promise<SessionMeta | null> => (isLocal(i.sessionId, i.engine) ? Promise.resolve(localSessionMeta(i.sessionId)) : isOdysseus(i.sessionId, i.engine) ? Promise.resolve(odysseusSessionMeta(i.sessionId)) : isCodex(i.sessionId, i.engine) ? codexSessionMeta(codexPool.shared, i.sessionId) : readSessionMeta(i.sessionId, i.cwd).catch(() => null))),
   )
   return out.filter(Boolean)
 })
@@ -197,6 +203,7 @@ handle('sessions:rename', async (_ctx, sessionId: string, title: string, cwd?: s
     localRename(sessionId, title)
     return
   }
+  if (isOdysseus(sessionId, engine)) return odysseusRename(sessionId, title)
   if (isCodex(sessionId, engine)) return codexRename(codexPool.shared, sessionId, title)
   await renameSession(sessionId, title, { dir: cwd })
 })
@@ -227,6 +234,7 @@ async function deleteCodexThread(id: string): Promise<void> {
 
 handle('sessions:delete', async (_ctx, sessionId: string, cwd?: string, engine?: Engine) => {
   if (isLocal(sessionId, engine)) return localDelete(sessionId)
+  if (isOdysseus(sessionId, engine)) return odysseusDelete(sessionId)
   if (isCodex(sessionId, engine)) return deleteCodexThread(sessionId)
   await deleteSession(sessionId, { dir: cwd })
 })
@@ -237,6 +245,7 @@ handle('sessions:deleteProject', async (_ctx, cwd: string, sessionIds: string[])
   for (const id of sessionIds) {
     try {
       if (isLocalId(id)) localDelete(id)
+      else if (isOdysseusId(id)) await odysseusDelete(id)
       else if (isCodexId(id)) await deleteCodexThread(id)
       else await deleteSession(id, { dir: cwd })
     } catch (err) {
@@ -488,6 +497,7 @@ handle('codex:usage', async (_ctx, account?: string) => {
 handle('codex:usageAll', () => codexUsageAll())
 handle('codex:models', (_ctx, account?: string) => codexPool.service(account).models())
 handle('local:status', () => localStatus(true))
+handle('odysseus:status', () => odysseusStatus(true))
 handle('codex:hasAgentsMd', (_ctx, cwd: string) => hasAgentsMd(cwd))
 handle('auth:login', (_ctx, account?: string) => {
   const bin = claudeBinary()
@@ -727,8 +737,22 @@ app.on('window-all-closed', () => {
   ptys.killAll()
   app.quit()
 })
-app.on('before-quit', () => {
+// Quit waits once, briefly, for running Odysseus turns to be stopped on the server.
+const ODYSSEUS_QUIT_MS = 2500
+let odysseusQuit: 'waiting' | 'done' | undefined
+app.on('before-quit', (event) => {
   quitting = true
+  const stopping = odysseusQuit === 'done' ? null : runners.stopOdysseus()
+  if (stopping) {
+    event.preventDefault()
+    if (odysseusQuit === 'waiting') return
+    odysseusQuit = 'waiting'
+    void Promise.race([stopping, new Promise((r) => setTimeout(r, ODYSSEUS_QUIT_MS))]).finally(() => {
+      odysseusQuit = 'done'
+      app.quit()
+    })
+    return
+  }
   mobileServer?.stop()
   runners.closeAll()
   codexPool.stopAll()

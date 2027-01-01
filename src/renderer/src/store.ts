@@ -1,10 +1,10 @@
 import { create } from 'zustand'
 import { immer } from 'zustand/middleware/immer'
-import type { RemoteStateEvent, SessionSummary, LiveChat, PermissionRequest, PermissionMode, ModelChoice, EffortLevel, Engine, CodexMode, CodexStatus, LocalStatus, PlanUsage, StartChatOptions, SessionMeta, ChatContext, SlashCommandInfo, AgentChoice, ContentBlock, UserContent, Theme, GitChanges, UpdateInfo, UpdateProgress, AccountsState, AuthStatus, TrayBadge } from '@shared/types'
+import type { RemoteStateEvent, SessionSummary, LiveChat, PermissionRequest, PermissionMode, ModelChoice, EffortLevel, Engine, CodexMode, CodexStatus, LocalStatus, OdysseusMode, OdysseusStatus, PlanUsage, StartChatOptions, SessionMeta, ChatContext, SlashCommandInfo, AgentChoice, ContentBlock, UserContent, Theme, GitChanges, UpdateInfo, UpdateProgress, AccountsState, AuthStatus, TrayBadge } from '@shared/types'
 import { applySdkMessage, applyTranscript, emptyModel, restoreLive, restoreBackgroundAgents, restoreFinishedAgents, findTool, type ChatModel, type Block } from './reduce'
 import type { WfGraph, WorkflowFile, WorkflowReadResult, WorkflowScope } from '../../shared/workflow'
 import type { ImageAttachment } from './images'
-import { basename, projectRoot, isPhone, chatStillWorking, isClaude } from './util'
+import { basename, projectRoot, isPhone, chatStillWorking, isClaude, agentName } from './util'
 import { RATE_LIMIT, accountLabel, pickAutoSwitchAccount } from './accounts'
 import { playChime } from './sound'
 import { handoffText } from './handoff'
@@ -108,12 +108,38 @@ export interface Chat extends ChatModel {
   engine: Engine
   /** Codex chats only: permission preset (the Claude `requestedMode` is unused for them). */
   codexMode?: CodexMode
+  /** Odysseus chats only: execution policy (the Claude `requestedMode` is unused for them). */
+  odysseusMode?: OdysseusMode
   /** Account the chat's runner was started with (Claude account, or Codex account for Codex chats; see accounts.ts); unknown until the runner answered. */
   account?: string
 }
 
-function chatExtras(engine: Engine = 'claude', codexMode?: CodexMode): Pick<Chat, 'commands' | 'agents' | 'attachments' | 'queue' | 'comments' | 'engine' | 'codexMode'> {
-  return { commands: [], agents: [], attachments: [], queue: [], comments: [], engine, ...(engine === 'codex' ? { codexMode: codexMode ?? 'full-access' } : {}) }
+function chatExtras(engine: Engine = 'claude', codexMode?: CodexMode, odysseusMode?: OdysseusMode): Pick<Chat, 'commands' | 'agents' | 'attachments' | 'queue' | 'comments' | 'engine' | 'codexMode' | 'odysseusMode'> {
+  return {
+    commands: [],
+    agents: [],
+    attachments: [],
+    queue: [],
+    comments: [],
+    engine,
+    ...(engine === 'codex' ? { codexMode: codexMode ?? 'full-access' } : {}),
+    ...(engine === 'odysseus' ? { odysseusMode: odysseusMode ?? useStore.getState().lastOdysseusMode } : {}),
+  }
+}
+
+/** The engine-specific part of StartChatOptions. `sessionId`: the id to start under, for engines that take one. */
+function engineOptions(c: { engine: Engine; codexMode?: CodexMode; odysseusMode?: OdysseusMode }, sessionId?: string): Partial<StartChatOptions> {
+  const id = sessionId ? { sessionId } : {}
+  switch (c.engine) {
+    case 'codex':
+      return { engine: 'codex', codexMode: c.codexMode }
+    case 'local':
+      return { engine: 'local', ...id }
+    case 'odysseus':
+      return { engine: 'odysseus', odysseusMode: c.odysseusMode, ...id }
+    default:
+      return id
+  }
 }
 
 interface State {
@@ -182,6 +208,11 @@ interface State {
   localStatus: LocalStatus | null
   lastLocalModel: string
   checkLocal(): Promise<void>
+  /** `odysseus:status` (server reachable + its models); null until the first answer. Odysseus options are hidden unless available with a model. */
+  odysseusStatus: OdysseusStatus | null
+  lastOdysseusModel: string
+  lastOdysseusMode: OdysseusMode
+  checkOdysseus(): Promise<void>
   /** Checks a Codex account's login (default: the active one; `codexStatus`/`codexUsage` follow the active account only). */
   checkCodex(account?: string): Promise<CodexStatus | null>
   loadCodexModels(): Promise<void>
@@ -329,7 +360,7 @@ interface State {
   setModel(chatId: string, model: string): Promise<void>
   setEffort(chatId: string, effort: string): Promise<void>
   /** Codex chats take a CodexMode. */
-  setMode(chatId: string, mode: PermissionMode | CodexMode): Promise<void>
+  setMode(chatId: string, mode: PermissionMode | CodexMode | OdysseusMode): Promise<void>
   setDraft(chatId: string, text: string): void
   setSearch(q: string): void
   setRecentHours(h: number): void
@@ -480,7 +511,7 @@ export interface ProjectDefaults {
 
 /** Engine of a session row / live chat (absent or unknown = claude). */
 function engineOf(e?: string): Engine {
-  return e === 'codex' || e === 'local' ? e : 'claude'
+  return e === 'codex' || e === 'local' || e === 'odysseus' ? e : 'claude'
 }
 
 /** Whether the Codex engine can be offered at all (`codex:status` says installed). */
@@ -510,6 +541,7 @@ export function modelFor(cwd: string, engine: Engine = 'claude'): string {
   const st = useStore.getState()
   const d = st.projectDefaults[projectRoot(cwd)]
   const mine = d && (d.engine ?? 'claude') === engine ? d.model : undefined
+  if (engine === 'odysseus') return st.lastOdysseusModel || 'default'
   return mine ?? (engine === 'codex' ? st.lastCodexModel : engine === 'local' ? st.lastLocalModel || 'default' : st.lastModel)
 }
 
@@ -517,7 +549,7 @@ export function effortFor(cwd: string, engine: Engine = 'claude'): string {
   const st = useStore.getState()
   const d = st.projectDefaults[projectRoot(cwd)]
   const mine = d && (d.engine ?? 'claude') === engine ? d.effort : undefined
-  return engine === 'local' ? 'default' : (mine ?? (engine === 'codex' ? st.lastCodexEffort : st.lastEffort))
+  return engine === 'local' || engine === 'odysseus' ? 'default' : (mine ?? (engine === 'codex' ? st.lastCodexEffort : st.lastEffort))
 }
 
 /** A Codex turn failed because the login is missing or expired. */
@@ -592,6 +624,14 @@ export const useStore = create<State>()(
     async checkLocal() {
       const st = await window.desktop.localStatus().catch(() => null)
       if (st) set((s) => void (s.localStatus = st))
+    },
+    odysseusStatus: null,
+    lastOdysseusModel: prefs.get('lastOdysseusModel', ''),
+    lastOdysseusMode: prefs.get<OdysseusMode>('lastOdysseusMode', 'auto'),
+    async checkOdysseus() {
+      lastOdysseusCheck = Date.now()
+      const st = await window.desktop.odysseusStatus().catch(() => null)
+      if (st) set((s) => void (s.odysseusStatus = st))
     },
     async checkCodex(account) {
       const st = await window.desktop.codexStatus(account).catch(() => null)
@@ -793,8 +833,8 @@ export const useStore = create<State>()(
       const chatId = crypto.randomUUID()
       const cwd = sess.cwd || (await window.desktop.homeDir())
       const engine = engineOf(sess.engine)
-      // A forked local chat picks its new session id here (Claude-style); Codex threads get theirs from the runner.
-      const localForkId = fork && engine === 'local' ? crypto.randomUUID() : undefined
+      // A forked local or Odysseus chat picks its new session id here (Claude-style); Codex threads get theirs from the runner.
+      const forkId = fork && (engine === 'local' || engine === 'odysseus') ? crypto.randomUUID() : undefined
       const codexMode = engine === 'codex' ? get().lastCodexMode : undefined
       const mode = get().lastMode
       const model = modelFor(cwd, engine)
@@ -804,6 +844,7 @@ export const useStore = create<State>()(
         void get().loadCodexModels()
       }
       if (engine === 'local') void get().checkLocal()
+      if (!isGeneral(cwd)) void get().checkOdysseus()
       set((s) => {
         s.chats[chatId] = {
           ...emptyModel(),
@@ -811,7 +852,7 @@ export const useStore = create<State>()(
           createdAt: Date.now(),
           title: fork ? `Fork of ${titleFor(sess)}` : titleFor(sess),
           cwd,
-          sessionId: fork ? localForkId : sess.sessionId,
+          sessionId: fork ? forkId : sess.sessionId,
           pending: [],
           models: [],
           requestedModel: model,
@@ -839,7 +880,7 @@ export const useStore = create<State>()(
         restoreFinishedAgents(c, entries)
         c.transcriptLoaded = true
       })
-      const opts: StartChatOptions = { chatId, cwd, permissionMode: mode, resume: sess.sessionId, fork, ...(engine === 'codex' ? { engine, codexMode } : engine === 'local' ? { engine, ...(localForkId ? { sessionId: localForkId } : {}) } : {}) }
+      const opts: StartChatOptions = { chatId, cwd, permissionMode: mode, resume: sess.sessionId, fork, ...engineOptions({ engine, codexMode, odysseusMode: get().chats[chatId]?.odysseusMode }, forkId) }
       if (model !== 'default') opts.model = model
       if (effort !== 'default') opts.effort = effort as EffortLevel
       await startRunner(chatId, opts)
@@ -847,27 +888,32 @@ export const useStore = create<State>()(
     },
 
     async newChat({ cwd, model: picked, permissionMode, engine: wanted, codexMode: pickedMode, chatId = crypto.randomUUID(), title, background }) {
-      const engine: Engine = (wanted ?? engineFor(cwd)) === 'codex' && codexAvailable() ? 'codex' : !claudeAvailable() && codexAvailable() ? 'codex' : 'claude'
+      const asked = wanted ?? engineFor(cwd)
+      // An explicit Odysseus request never falls back to Claude; an unreachable server reports itself in the chat.
+      const engine: Engine = asked === 'odysseus' ? 'odysseus' : asked === 'codex' && codexAvailable() ? 'codex' : !claudeAvailable() && codexAvailable() ? 'codex' : 'claude'
       const codex = engine === 'codex'
+      const ody = engine === 'odysseus'
       const codexMode: CodexMode = pickedMode ?? get().lastCodexMode
       const model = picked ?? modelFor(cwd, engine)
       const effort = effortFor(cwd, engine)
-      if (picked !== undefined) prefs.set(codex ? 'lastCodexModel' : 'lastModel', model)
+      if (picked !== undefined) prefs.set(codex ? 'lastCodexModel' : ody ? 'lastOdysseusModel' : 'lastModel', model)
       if (codex) prefs.set('lastCodexMode', codexMode)
-      else prefs.set('lastMode', permissionMode)
+      else if (!ody) prefs.set('lastMode', permissionMode)
       const rootCwd = background ? get().lastCwd : projectRoot(cwd)
       prefs.set('lastCwd', rootCwd)
       if (codex) {
         void get().checkCodex()
         void get().loadCodexModels()
       }
+      if (!isGeneral(cwd)) void get().checkOdysseus()
       set((s) => {
         if (picked !== undefined) {
           if (codex) s.lastCodexModel = model
+          else if (ody) s.lastOdysseusModel = model
           else s.lastModel = model
         }
         if (codex) s.lastCodexMode = codexMode
-        else s.lastMode = permissionMode
+        else if (!ody) s.lastMode = permissionMode
         s.lastCwd = rootCwd
         s.chats[chatId] = {
           ...emptyModel(),
@@ -896,7 +942,7 @@ export const useStore = create<State>()(
           s.showNewDialog = false
         }
       })
-      const opts: StartChatOptions = { chatId, cwd, permissionMode, ...(codex ? { engine, codexMode } : {}), ...(title ? { title } : {}) }
+      const opts: StartChatOptions = { chatId, cwd, permissionMode, ...engineOptions({ engine, codexMode, odysseusMode: get().chats[chatId]?.odysseusMode }), ...(title ? { title } : {}) }
       if (model !== 'default') opts.model = model
       if (effort !== 'default') opts.effort = effort as EffortLevel
       await startRunner(chatId, opts)
@@ -1070,7 +1116,7 @@ export const useStore = create<State>()(
           commands: x.commands,
         })
       })
-      const opts: StartChatOptions = { chatId, cwd: c.cwd, permissionMode: c.requestedMode, ...(codex ? { engine: 'codex' as const, codexMode: c.codexMode } : c.engine === 'local' ? { engine: 'local' as const, sessionId } : { sessionId }) }
+      const opts: StartChatOptions = { chatId, cwd: c.cwd, permissionMode: c.requestedMode, ...engineOptions(c, sessionId) }
       if (c.requestedModel && c.requestedModel !== 'default') opts.model = c.requestedModel
       if (c.requestedEffort && c.requestedEffort !== 'default') opts.effort = c.requestedEffort as EffortLevel
       await startRunner(chatId, opts)
@@ -1183,7 +1229,8 @@ export const useStore = create<State>()(
           c.totalCost = 0 // cost counter restarts with the new CLI process
           c.error = undefined
         })
-        const opts: StartChatOptions = { chatId, cwd: before.cwd, permissionMode: before.requestedMode, ...(before.engine === 'codex' ? { engine: 'codex' as const, codexMode: before.codexMode } : before.engine === 'local' ? { engine: 'local' as const, ...(before.sessionId ? { sessionId: before.sessionId } : {}) } : {}) }
+        // Claude reopens by `resume` alone.
+        const opts: StartChatOptions = { chatId, cwd: before.cwd, permissionMode: before.requestedMode, ...engineOptions(before, isClaude(before.engine) ? undefined : before.sessionId) }
         // A chat that never got a turn has no transcript to resume yet.
         if (before.sessionId && before.messages.length) opts.resume = before.sessionId
         if (before.requestedModel && before.requestedModel !== 'default') opts.model = before.requestedModel
@@ -1514,7 +1561,8 @@ export const useStore = create<State>()(
 
     async continueWithAccount(chatId, account, switchOpts) {
       const before = get().chats[chatId]
-      if (isPhone || !before || before.engine === 'local') return
+      // Only Claude and Codex have accounts.
+      if (isPhone || !before || before.engine === 'local' || before.engine === 'odysseus') return
       const codex = before.engine === 'codex'
       await (codex ? window.desktop.codexAccountsSetActive(account) : window.desktop.accountsSetActive(account))
       set((s) => {
@@ -1527,7 +1575,7 @@ export const useStore = create<State>()(
         c.rateLimit = undefined // belongs to the old account's runner
         c.pending = []
       })
-      const opts: StartChatOptions = { chatId, cwd: before.cwd, permissionMode: before.requestedMode, account, ...(codex ? { engine: 'codex' as const, codexMode: before.codexMode } : {}) }
+      const opts: StartChatOptions = { chatId, cwd: before.cwd, permissionMode: before.requestedMode, account, ...engineOptions(before) }
       // The restarted runner resumes the same session (a chat that never got a turn has no transcript to resume).
       if (before.sessionId && before.messages.length) opts.resume = before.sessionId
       if (before.requestedModel && before.requestedModel !== 'default') opts.model = before.requestedModel
@@ -1606,10 +1654,12 @@ export const useStore = create<State>()(
       const eng = get().chats[chatId]?.engine
       const codex = eng === 'codex'
       const local = eng === 'local'
-      prefs.set(codex ? 'lastCodexModel' : local ? 'lastLocalModel' : 'lastModel', model)
+      const ody = eng === 'odysseus'
+      prefs.set(codex ? 'lastCodexModel' : local ? 'lastLocalModel' : ody ? 'lastOdysseusModel' : 'lastModel', model)
       set((s) => {
         if (codex) s.lastCodexModel = model
         else if (local) s.lastLocalModel = model
+        else if (ody) s.lastOdysseusModel = model
         else s.lastModel = model
         const c = s.chats[chatId]
         if (c) c.requestedModel = model
@@ -1618,8 +1668,9 @@ export const useStore = create<State>()(
     },
 
     async setEffort(chatId, effort) {
-      if (get().chats[chatId]?.engine === 'local') return
-      const codex = get().chats[chatId]?.engine === 'codex'
+      const eng = get().chats[chatId]?.engine
+      if (eng === 'local' || eng === 'odysseus') return
+      const codex = eng === 'codex'
       prefs.set(codex ? 'lastCodexEffort' : 'lastEffort', effort)
       set((s) => {
         if (codex) s.lastCodexEffort = effort
@@ -1635,6 +1686,16 @@ export const useStore = create<State>()(
 
     async setMode(chatId, mode) {
       if (get().chats[chatId]?.engine === 'local') return
+      if (get().chats[chatId]?.engine === 'odysseus') {
+        prefs.set('lastOdysseusMode', mode)
+        set((s) => {
+          s.lastOdysseusMode = mode as OdysseusMode
+          const c = s.chats[chatId]
+          if (c) c.odysseusMode = mode as OdysseusMode
+        })
+        await window.desktop.setPermissionMode(chatId, mode)
+        return
+      }
       if (get().chats[chatId]?.engine === 'codex') {
         prefs.set('lastCodexMode', mode)
         set((s) => {
@@ -2018,7 +2079,7 @@ export const useStore = create<State>()(
     async handoffChat(chatId, engine) {
       const st = get()
       const c = st.chats[chatId]
-      if (!c || isGeneral(c.cwd) || st.codexStatus?.loggedIn === false || !st.codexStatus?.installed) return
+      if (!c || c.engine === 'odysseus' || isGeneral(c.cwd) || st.codexStatus?.loggedIn === false || !st.codexStatus?.installed) return
       const text = handoffText(c)
       const cwd = c.cwd
       const id = await get().newChat({ cwd, permissionMode: st.lastMode, engine })
@@ -2049,6 +2110,8 @@ function maybeAutoSwitch(chatId: string): boolean {
   return true
 }
 const closedHere = new Set<string>()
+/** Window focus re-checks Odysseus at most every 30 s. */
+let lastOdysseusCheck = 0
 /** Codex /clear: the sort slot of the cleared row, applied once the new thread's id arrives (system init). */
 const codexSortSlot = new Map<string, number>()
 const autoAttached = new Set<string>()
@@ -2098,7 +2161,7 @@ async function attachLive(chatId: string, o: { background: boolean; title?: stri
       transcriptLoaded: false,
       draft: '',
       unread: false,
-      ...chatExtras(engine, res.codexMode),
+      ...chatExtras(engine, res.codexMode, res.odysseusMode),
       ...(res.account ? { account: res.account } : {}),
     }
     s.tabs.push(chatId)
@@ -2667,7 +2730,7 @@ export function wireEvents(): void {
       if (e) e.status = 'ask'
       if (s.activeChatId !== req.chatId || !document.hasFocus()) c.unread = true
     })
-    maybeNotify(req.chatId, permissionText(req, useStore.getState().chats[req.chatId]?.engine === 'codex' ? 'Codex' : 'Claude'), 'attention')
+    maybeNotify(req.chatId, permissionText(req, agentName(useStore.getState().chats[req.chatId]?.engine)), 'attention')
   })
   window.desktop.onNotificationClick?.(({ chatId }) => {
     if (useStore.getState().chats[chatId]) useStore.getState().activate(chatId)
@@ -2701,7 +2764,8 @@ export function wireEvents(): void {
       const c = s.chats[chatId]
       if (!c) return
       if (model) c.requestedModel = model
-      if (permissionMode) {
+      if (permissionMode && c.engine === 'odysseus') c.odysseusMode = permissionMode as OdysseusMode
+      else if (permissionMode) {
         c.requestedMode = permissionMode
         c.permissionMode = permissionMode
       }
@@ -2744,6 +2808,7 @@ export function wireEvents(): void {
       const c = s.activeChatId ? s.chats[s.activeChatId] : undefined
       if (c) c.unread = false
     })
+    if (Date.now() - lastOdysseusCheck > 30_000) void useStore.getState().checkOdysseus()
   })
   if (!isPhone) {
     // "While you were away": remember what happened while the window was unfocused for a long time.

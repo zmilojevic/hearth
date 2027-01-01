@@ -18,11 +18,17 @@ export interface LocalStatus {
 
 export const localUrl = (): string => (process.env.CCD_LOCAL_URL || 'http://localhost:1234').replace(/\/+$/, '')
 
+/** Optional bearer key (`CCD_LOCAL_KEY`) for servers that require one, e.g. Strata. */
+const authHeaders = (): Record<string, string> => {
+  const key = process.env.CCD_LOCAL_KEY?.trim()
+  return key ? { authorization: `Bearer ${key}` } : {}
+}
+
 let cache: { at: number; url: string; status: LocalStatus } | undefined
 const CACHE_MS = 30_000
 
 async function getJson(url: string, timeoutMs: number): Promise<any> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
+  const res = await fetch(url, { headers: authHeaders(), signal: AbortSignal.timeout(timeoutMs) })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return res.json()
 }
@@ -48,7 +54,12 @@ export async function localStatus(force = false): Promise<LocalStatus> {
       const j = await getJson(`${url}/v1/models`, 2000)
       models = (Array.isArray(j?.data) ? j.data : [])
         .filter((m: any) => m && typeof m.id === 'string' && !/embed/i.test(m.id))
-        .map((m: any): LocalModel => ({ id: m.id, loaded: true, vision: false }))
+        .map((m: any): LocalModel => ({
+          id: m.id,
+          loaded: true,
+          vision: false,
+          contextLength: typeof m.context_length === 'number' ? m.context_length : undefined,
+        }))
     } catch {
       return { available: false, url, models: [] }
     }
@@ -141,7 +152,7 @@ export async function chatStream(
 ): Promise<StreamResult> {
   const res = await fetch(`${localUrl()}/v1/chat/completions`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+    headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...authHeaders() },
     body: JSON.stringify({ ...body, stream: true, stream_options: { include_usage: true }, ...(body.tools?.length ? {} : { tools: undefined }) }),
     signal,
   })
