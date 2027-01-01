@@ -110,6 +110,11 @@ export default function Sidebar() {
   // A string, so the list is only rebuilt when the set of scheduled sessions changes.
   const scheduledKey = useStore((s) => Object.keys(s.live).filter((id) => s.live[id].schedules?.length).sort().join(' '))
   const activeSessionId = useStore((s) => (s.activeChatId ? s.chats[s.activeChatId]?.sessionId : undefined))
+  // An active scheduled chat the user hid with the project's badge; forgotten once another chat is active.
+  const [dismissedSchedule, setDismissedSchedule] = useState<string | undefined>(undefined)
+  useEffect(() => {
+    setDismissedSchedule((id) => (id === activeSessionId ? id : undefined))
+  }, [activeSessionId])
   const search = useStore((s) => s.search)
   const setSearch = useStore((s) => s.setSearch)
   const recentHours = useStore((s) => s.recentHours)
@@ -226,7 +231,7 @@ export default function Sidebar() {
       }
       if (scheduled) {
         g.scheduled.push(s)
-        if (!q && !schedulesShown.has(root) && !flagged.has(s.sessionId) && s.sessionId !== activeSessionId) return
+        if (!q && !schedulesShown.has(root) && !flagged.has(s.sessionId) && (s.sessionId !== activeSessionId || s.sessionId === dismissedSchedule)) return
       }
       g.sessions.push(s)
       g.latest = Math.max(g.latest, s.lastModified)
@@ -280,7 +285,7 @@ export default function Sidebar() {
       return b.latest - a.latest
     })
     return q && general.sessions.length === 0 ? projects : [...projects, general]
-  }, [sessions, chats, search, recentHours, pinnedProjects, projectOrder, projectNames, hiddenSessions, flaggedSessions, showArchived, sessionSortTime, generalDir, sortTime, scheduledKey, shownSchedules, activeSessionId])
+  }, [sessions, chats, search, recentHours, pinnedProjects, projectOrder, projectNames, hiddenSessions, flaggedSessions, showArchived, sessionSortTime, generalDir, sortTime, scheduledKey, shownSchedules, activeSessionId, dismissedSchedule])
   const groups = useMemo(() => allGroups.filter((g) => !g.general), [allGroups])
   // Exit transitions: removed rows / projects stay (leaving) until their collapse animation has run.
   // Full-text hits in message bodies (debounced; stale answers dropped by the sequence number).
@@ -457,7 +462,12 @@ export default function Sidebar() {
   }, [activeSessionId, allGroups, collapsed])
 
   const scheduleBadge = (g: Group): React.ReactNode => {
-    const shown = shownSchedules.includes(g.cwd)
+    const inPref = shownSchedules.includes(g.cwd)
+    const activeHere = g.scheduled.some((x) => x.sessionId === activeSessionId)
+    // The active chat is listed without the pref; the badge counts that as shown so it can hide it.
+    const shown =
+      inPref ||
+      (!search.trim() && activeHere && !flaggedSessions.includes(activeSessionId!) && g.sessions.some((x) => x.sessionId === activeSessionId))
     const n = g.scheduled.length
     const lines = [`${n} active schedule${n === 1 ? '' : 's'} – click to ${shown ? 'hide' : 'show'}`]
     for (const x of g.scheduled) {
@@ -479,9 +489,15 @@ export default function Sidebar() {
         title={lines.join('\n')}
         onClick={(e) => {
           e.stopPropagation()
-          toggleShownSchedules(g.cwd)
-          // Not expandGroup: that starts a new chat in an empty project.
-          if (!shown) setCollapsed({ ...collapsed, [g.cwd]: false })
+          if (shown) {
+            if (inPref) toggleShownSchedules(g.cwd)
+            if (activeHere) setDismissedSchedule(activeSessionId)
+          } else {
+            setDismissedSchedule(undefined)
+            if (!inPref) toggleShownSchedules(g.cwd)
+            // Not expandGroup: that starts a new chat in an empty project.
+            setCollapsed({ ...collapsed, [g.cwd]: false })
+          }
         }}
         onKeyDown={(e) => {
           // Keep the list's Enter/Space handling (toggle the project) away from the button's own activation.
